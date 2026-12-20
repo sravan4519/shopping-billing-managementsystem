@@ -17,7 +17,7 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Household',
 ];
 
-export const INITIAL_PRODUCTS: Product[] = [
+const SEED_INVOICE_CATALOG: Product[] = [
   { id: 'P101', name: 'Basmati Rice Premium', category: 'Groceries', unitPrice: 145, gstRate: 5, stock: 42, unit: '1 kg' },
   { id: 'P102', name: 'Whole Wheat Atta', category: 'Groceries', unitPrice: 260, gstRate: 0, stock: 30, unit: '5 kg' },
   { id: 'P103', name: 'Cold-Pressed Sunflower Oil', category: 'Groceries', unitPrice: 175, gstRate: 5, stock: 26, unit: '1 L' },
@@ -35,6 +35,8 @@ export const INITIAL_PRODUCTS: Product[] = [
   { id: 'P115', name: 'Liquid Laundry Detergent', category: 'Household', unitPrice: 235, gstRate: 18, stock: 19, unit: '1 L' },
   { id: 'P116', name: 'Lemon Dishwash Gel', category: 'Household', unitPrice: 125, gstRate: 18, stock: 6, unit: '500 ml' },
 ];
+
+export const INITIAL_PRODUCTS: Product[] = [];
 
 export const DEFAULT_REPORT_PROFILE: StudentReportProfile = {
   studentName: 'Aarav Patel',
@@ -140,7 +142,7 @@ function buildSeedInvoice(
   amountTendered: number,
   source: 'POS' | 'CLI'
 ): Invoice {
-  const totals = calculateBillTotals(cart, INITIAL_PRODUCTS, null);
+  const totals = calculateBillTotals(cart, SEED_INVOICE_CATALOG, null);
   const tendered = paymentMethod === 'Cash' ? amountTendered : totals.grandTotal;
   const changeDue = Number(Math.max(0, tendered - totals.grandTotal).toFixed(2));
 

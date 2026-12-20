@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Minus,
+  PackagePlus,
   Plus,
   Printer,
   RotateCcw,
@@ -34,6 +35,7 @@ interface PosBillingViewProps {
   invoices: Invoice[];
   reportProfile: StudentReportProfile;
   onCompleteInvoice: (invoice: Invoice) => void;
+  onAddProduct: (product: Product) => void;
   onNotify: (message: string) => void;
 }
 
@@ -42,14 +44,21 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
   invoices,
   reportProfile,
   onCompleteInvoice,
+  onAddProduct,
   onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
-  const [cart, setCart] = useState<CartItem[]>([
-    { productId: 'P101', quantity: 2 },
-    { productId: 'P106', quantity: 1 },
-  ]);
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newSku, setNewSku] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState<ProductCategory>('Groceries');
+  const [newUnit, setNewUnit] = useState('1 pcs');
+  const [newPrice, setNewPrice] = useState('');
+  const [newGst, setNewGst] = useState<0 | 5 | 12 | 18>(5);
+  const [newStock, setNewStock] = useState('10');
+  const [addError, setAddError] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
@@ -147,6 +156,54 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
     setCart([]);
     setFormError(null);
     setCashTendered('');
+  };
+
+  const openAddItemForm = () => {
+    setAddError(null);
+    setNewCategory(selectedCategory === 'All' ? 'Groceries' : selectedCategory);
+    setShowAddForm(true);
+  };
+
+  const handleAddItemSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddError(null);
+    const normalizedSku = newSku.trim().toUpperCase();
+    if (!normalizedSku || !newName.trim()) {
+      setAddError('SKU and item name are required.');
+      return;
+    }
+    if (products.some((p) => p.id.toUpperCase() === normalizedSku)) {
+      setAddError(`SKU ${normalizedSku} already exists in inventory.`);
+      return;
+    }
+    const price = Number(newPrice);
+    const stock = parseInt(newStock, 10);
+    if (Number.isNaN(price) || price <= 0) {
+      setAddError('Rate must be greater than ₹0.');
+      return;
+    }
+    if (!/^\d+$/.test(newStock.trim()) || Number.isNaN(stock) || stock < 0) {
+      setAddError('Stock must be a whole number (0 or higher).');
+      return;
+    }
+
+    onAddProduct({
+      id: normalizedSku,
+      name: newName.trim(),
+      category: newCategory,
+      unit: newUnit.trim() || '1 pcs',
+      unitPrice: Number(price.toFixed(2)),
+      gstRate: newGst,
+      stock,
+    });
+    setSelectedCategory(newCategory);
+    setNewSku('');
+    setNewName('');
+    setNewUnit('1 pcs');
+    setNewPrice('');
+    setNewStock('10');
+    setShowAddForm(false);
+    onNotify(`Added ${normalizedSku} (${newName.trim()}) to ${newCategory}.`);
   };
 
   const handleGenerateBill = (e: React.FormEvent) => {
@@ -260,16 +317,26 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
         {/* Left Catalog Pane */}
         <section className="xl:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
           <div className="p-4 border-b border-slate-200 space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by SKU (e.g. P101), product name, or category..."
-                aria-label="Search retail catalog"
-                className="w-full pl-9 pr-4 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0E7490] focus:ring-2 focus:ring-[#0E7490]/15 transition-colors"
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search by SKU (e.g. P101), product name, or category..."
+                  aria-label="Search retail catalog"
+                  className="w-full pl-9 pr-4 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0E7490] focus:ring-2 focus:ring-[#0E7490]/15 transition-colors"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={openAddItemForm}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                Add Item
+              </button>
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
@@ -279,7 +346,10 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
+                    onClick={() => {
+                      setSelectedCategory(cat);
+                      if (cat !== 'All') setNewCategory(cat);
+                    }}
                     className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       active
                         ? 'bg-slate-900 text-white'
@@ -293,22 +363,177 @@ export const PosBillingView: React.FC<PosBillingViewProps> = ({
             </div>
           </div>
 
+          {showAddForm && (
+            <form
+              onSubmit={handleAddItemSubmit}
+              className="p-4 bg-slate-50 border-b border-slate-200 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Add New Item to Inventory
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddForm(false);
+                    setAddError(null);
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <div className="col-span-1 sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    SKU *
+                  </label>
+                  <input
+                    type="text"
+                    value={newSku}
+                    onChange={(e) => setNewSku(e.target.value)}
+                    placeholder="e.g. P101"
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Item Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Enter item name"
+                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value as ProductCategory)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  >
+                    {PRODUCT_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-span-1 sm:col-span-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Unit
+                  </label>
+                  <input
+                    type="text"
+                    value={newUnit}
+                    onChange={(e) => setNewUnit(e.target.value)}
+                    placeholder="1 pcs"
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  />
+                </div>
+                <div className="col-span-1 sm:col-span-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Rate (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={newPrice}
+                    onChange={(e) => setNewPrice(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  />
+                </div>
+                <div className="col-span-1 sm:col-span-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    GST %
+                  </label>
+                  <select
+                    value={newGst}
+                    onChange={(e) => setNewGst(Number(e.target.value) as 0 | 5 | 12 | 18)}
+                    aria-label="GST percentage"
+                    className="w-full px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  >
+                    <option value={0}>0%</option>
+                    <option value={5}>5%</option>
+                    <option value={12}>12%</option>
+                    <option value={18}>18%</option>
+                  </select>
+                </div>
+                <div className="col-span-1 sm:col-span-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Stock
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={newStock}
+                    onChange={(e) => setNewStock(e.target.value)}
+                    placeholder="10"
+                    aria-label="Stock quantity"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0E7490]"
+                  />
+                </div>
+              </div>
+              {addError && (
+                <p role="alert" className="text-xs font-medium text-red-700">
+                  {addError}
+                </p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-md cursor-pointer"
+                >
+                  Save Item
+                </button>
+              </div>
+            </form>
+          )}
+
           {filteredProducts.length === 0 ? (
             <div className="p-10 text-center">
-              <p className="text-sm font-medium text-slate-900">No matching products found</p>
-              <p className="mt-1 text-xs text-slate-500">
-                Try clearing your search filter or switching back to all categories.
+              <p className="text-sm font-medium text-slate-900">
+                {searchQuery.trim()
+                  ? 'No matching products found'
+                  : selectedCategory === 'All'
+                  ? 'No items in inventory yet'
+                  : `No items in ${selectedCategory} yet`}
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setSelectedCategory('All');
-                }}
-                className="mt-4 px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap cursor-pointer"
-              >
-                Reset Filter
-              </button>
+              <p className="mt-1 text-xs text-slate-500">
+                {searchQuery.trim()
+                  ? 'Try clearing your search filter or add a new item manually.'
+                  : 'Click Add Item to enter your own SKU, item name, category, rate, GST %, and stock.'}
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-2">
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedCategory('All');
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md whitespace-nowrap cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openAddItemForm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  Add Item
+                </button>
+              </div>
             </div>
           ) : (
             <div className="overflow-x-auto">

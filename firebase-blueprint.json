@@ -1,0 +1,325 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Shop owner account preferences and onboarding status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "te", "hi"] },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "onboardingComplete": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "preferredLanguage", "theme", "shopId", "onboardingComplete", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII contact information for a shop owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "phone", "updatedAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "A shop owned by a single authenticated shopkeeper.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "shopType": {
+          "type": "string",
+          "enum": [
+            "grocery",
+            "supermarket",
+            "medical",
+            "clothing",
+            "electronics",
+            "vegetables",
+            "bakery",
+            "stationery",
+            "hardware",
+            "general",
+            "other"
+          ]
+        },
+        "language": { "type": "string", "enum": ["en", "te", "hi"] },
+        "address": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "gstNumber": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "defaultLowStockThreshold": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "shopType", "language", "address", "phone", "gstNumber", "defaultLowStockThreshold", "currency", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category belonging to a specific shop.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "name", "createdAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier contact record managed by the shop owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "name", "phone", "email", "address", "notes", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product record for a shop.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "barcode": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "imageUrl": { "type": "string", "minLength": 0, "maxLength": 65000 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "gstRate": { "type": "number", "enum": [0, 5, 12, 18] },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "supplierName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "expiryDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "sku", "name", "category", "unit", "barcode", "imageUrl", "purchasePrice", "sellingPrice", "gstRate", "quantity", "minStockLevel", "supplierName", "expiryDate", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Completed customer sale invoice header.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "UPI", "Card"] },
+        "subtotal": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalGst": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "invoiceNo", "customerName", "customerPhone", "paymentMethod", "subtotal", "discountPercent", "discountAmount", "totalGst", "grandTotal", "itemCount", "createdAt"]
+    },
+    "SaleItem": {
+      "title": "SaleItem",
+      "description": "Individual product line item inside a sale.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "lineSubtotal": { "type": "number" },
+        "lineGst": { "type": "number" },
+        "lineTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "saleId", "productId", "productName", "unit", "quantity", "unitPrice", "gstRate", "lineSubtotal", "lineGst", "lineTotal", "createdAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Stock purchase or restocking record separate from current inventory.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "supplierName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "expiryDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "referenceNo", "productId", "productName", "supplierName", "quantity", "unitCost", "totalCost", "expiryDate", "notes", "createdAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable audit log entry for every stock quantity change.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["initial", "sale", "purchase", "increase", "decrease", "adjustment", "import"] },
+        "quantityChange": { "type": "number" },
+        "previousQty": { "type": "number" },
+        "newQty": { "type": "number" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "productId", "productName", "type", "quantityChange", "previousQty", "newQty", "note", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Low-stock, out-of-stock, or expiry alert generated for a product.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "type": { "type": "string", "enum": ["low_stock", "out_of_stock", "expiring_soon", "expired"] },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "expiryDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "productId", "productName", "type", "quantity", "minStockLevel", "expiryDate", "isRead", "createdAt", "updatedAt"]
+    },
+    "MonthlyExpense": {
+      "title": "MonthlyExpense",
+      "description": "Monthly fixed shop operating expenses (rent, electricity, salary, transport).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "month": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "rent": { "type": "number" },
+        "electricity": { "type": "number" },
+        "staffSalary": { "type": "number" },
+        "transport": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "month", "rent", "electricity", "staffSalary", "transport", "updatedAt"]
+    },
+    "ExtraExpense": {
+      "title": "ExtraExpense",
+      "description": "Individual custom miscellaneous expense entry linked to a month.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "month": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^\\d{4}-\\d{2}$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "month", "label", "amount", "createdAt"]
+    },
+    "UdhaarEntry": {
+      "title": "UdhaarEntry",
+      "description": "Customer credit (udhaar) record tracking pending and paid balances.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "paid"] },
+        "paidDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "customerName", "phone", "amount", "note", "status", "paidDate", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Shop owner profile preferences and onboarding flag."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII contact document isolated per user."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Shop master record; document ID equals the owner's UID."
+    },
+    "/shops/{shopId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Shop-specific product categories."
+    },
+    "/shops/{shopId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Shop-specific supplier contacts."
+    },
+    "/shops/{shopId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Shop-specific product inventory items."
+    },
+    "/shops/{shopId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Completed sales invoice headers."
+    },
+    "/shops/{shopId}/sales/{saleId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/SaleItem" },
+      "description": "Line items belonging to a specific sale invoice."
+    },
+    "/shops/{shopId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Stock purchase and restocking history."
+    },
+    "/shops/{shopId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable stock movement audit trail."
+    },
+    "/shops/{shopId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Low-stock, out-of-stock, and expiry alerts."
+    },
+    "/shops/{shopId}/monthlyExpenses/{monthId}": {
+      "schema": { "$ref": "#/entities/MonthlyExpense" },
+      "description": "Monthly fixed shop operating expenses keyed by YYYY-MM."
+    },
+    "/shops/{shopId}/extraExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExtraExpense" },
+      "description": "Custom other business expenses per month."
+    },
+    "/shops/{shopId}/udhaar/{entryId}": {
+      "schema": { "$ref": "#/entities/UdhaarEntry" },
+      "description": "Customer credit (udhaar) ledger entries."
+    }
+  }
+}
