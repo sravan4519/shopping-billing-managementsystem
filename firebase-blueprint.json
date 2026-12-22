@@ -11,6 +11,7 @@
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "onboardingComplete": { "type": "boolean" },
+        "welcomeEmailSent": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -55,6 +56,8 @@
         "address": { "type": "string", "minLength": 0, "maxLength": 300 },
         "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
         "gstNumber": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "upiId": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "upiPayeeName": { "type": "string", "minLength": 0, "maxLength": 120 },
         "defaultLowStockThreshold": { "type": "number" },
         "currency": { "type": "string", "enum": ["INR"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -110,6 +113,7 @@
         "quantity": { "type": "number" },
         "minStockLevel": { "type": "number" },
         "supplierName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "mfgDate": { "type": "string", "minLength": 0, "maxLength": 20 },
         "expiryDate": { "type": "string", "minLength": 0, "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -126,7 +130,7 @@
         "invoiceNo": { "type": "string", "minLength": 1, "maxLength": 40 },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "customerPhone": { "type": "string", "minLength": 0, "maxLength": 32 },
-        "paymentMethod": { "type": "string", "enum": ["Cash", "UPI", "Card"] },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "UPI", "Card", "Udhaar"] },
         "subtotal": { "type": "number" },
         "discountPercent": { "type": "number" },
         "discountAmount": { "type": "number" },
@@ -256,12 +260,34 @@
         "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
         "amount": { "type": "number" },
         "note": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 65000 },
         "status": { "type": "string", "enum": ["pending", "paid"] },
         "paidDate": { "type": "string", "minLength": 0, "maxLength": 20 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "shopId", "customerName", "phone", "amount", "note", "status", "paidDate", "createdAt", "updatedAt"]
+    },
+    "Mail": {
+      "title": "Mail",
+      "description": "One-time welcome email queue document compatible with Firebase Trigger Email from Firestore extension.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "to": { "type": "array", "items": { "type": "string", "minLength": 5, "maxLength": 180 } },
+        "type": { "type": "string", "enum": ["welcome"] },
+        "message": {
+          "type": "object",
+          "properties": {
+            "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "text": { "type": "string", "minLength": 1, "maxLength": 5000 },
+            "html": { "type": "string", "minLength": 1, "maxLength": 12000 }
+          },
+          "required": ["subject", "text", "html"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "to", "type", "message", "createdAt"]
     }
   },
   "firestore": {
@@ -320,6 +346,10 @@
     "/shops/{shopId}/udhaar/{entryId}": {
       "schema": { "$ref": "#/entities/UdhaarEntry" },
       "description": "Customer credit (udhaar) ledger entries."
+    },
+    "/mail/{mailId}": {
+      "schema": { "$ref": "#/entities/Mail" },
+      "description": "Create-only welcome email queue document keyed by owner UID."
     }
   }
 }

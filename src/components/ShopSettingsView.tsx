@@ -2,12 +2,21 @@ import React, { useRef, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import {
   Download,
+  FileSpreadsheet,
   LogOut,
   Plus,
+  QrCode,
   Save,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import {
+  exportInventoryCsvFile,
+  exportSalesCsvFile,
+  exportUdhaarCsvFile,
+  isValidUpiId,
+} from '../lib/commerceUtils';
 import { auth } from '../lib/firebase';
 import {
   addCategoryRecord,
@@ -29,6 +38,7 @@ import {
   ShopProductDoc,
   ShopTypeId,
   SupplierDoc,
+  UdhaarDoc,
 } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -41,6 +51,7 @@ interface ShopSettingsViewProps {
   products: ShopProductDoc[];
   sales: SaleDoc[];
   purchases: PurchaseDoc[];
+  udhaarEntries?: UdhaarDoc[];
   notifications: NotificationDoc[];
   onChangeLanguage: (lang: AppLanguage) => Promise<void>;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
@@ -55,11 +66,13 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   products,
   sales,
   purchases,
+  udhaarEntries = [],
   notifications,
   onChangeLanguage,
   onNotify,
 }) => {
   const t = TRANSLATIONS[language];
+  const c = COMMERCE_I18N[language];
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Profile form state
@@ -68,6 +81,9 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   const [phone, setPhone] = useState(shop.phone || '');
   const [address, setAddress] = useState(shop.address || '');
   const [gstNumber, setGstNumber] = useState(shop.gstNumber || '');
+  const [upiId, setUpiId] = useState(shop.upiId || '');
+  const [upiPayeeName, setUpiPayeeName] = useState(shop.upiPayeeName || '');
+  const [upiError, setUpiError] = useState<string | null>(null);
   const [defaultThreshold, setDefaultThreshold] = useState(
     String(shop.defaultLowStockThreshold ?? 10)
   );
@@ -96,6 +112,13 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    setUpiError(null);
+    const trimmedUpi = upiId.trim();
+    if (trimmedUpi && !isValidUpiId(trimmedUpi)) {
+      setUpiError(c.upiInvalidError);
+      onNotify(c.upiInvalidError, 'error');
+      return;
+    }
     setSavingProfile(true);
     try {
       await updateShopProfile(shopId, {
@@ -104,6 +127,8 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
         phone,
         address,
         gstNumber,
+        upiId: trimmedUpi,
+        upiPayeeName: upiPayeeName.trim(),
         defaultLowStockThreshold: Number(defaultThreshold) || 0,
       });
       onNotify('Shop profile saved.', 'success');
@@ -440,10 +465,54 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
             />
           </div>
         </div>
+
+        {/* Saved UPI ID Settings */}
+        <div className="pt-4 border-t border-[#E5E7EB] space-y-3">
+          <div className="flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-[#0F766E] shrink-0" />
+            <div>
+              <h3 className="text-sm font-bold text-[#111827]">{c.upiSectionTitle}</h3>
+              <p className="text-xs text-[#4B5563]">{c.upiSectionSub}</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[#374151] mb-1">
+                {c.upiIdLabel}
+              </label>
+              <input
+                type="text"
+                value={upiId}
+                onChange={(e) => {
+                  setUpiId(e.target.value);
+                  if (upiError) setUpiError(null);
+                }}
+                placeholder={c.upiIdPlaceholder}
+                className={`w-full px-3 py-2 text-sm font-mono bg-[#F9FAFB] border rounded-lg focus:outline-none ${
+                  upiError ? 'border-[#DC2626]' : 'border-[#D1D5DB] focus:border-[#0F766E]'
+                }`}
+              />
+              {upiError && <p className="mt-1 text-xs font-medium text-[#DC2626]">{upiError}</p>}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#374151] mb-1">
+                {c.upiPayeeNameLabel}
+              </label>
+              <input
+                type="text"
+                value={upiPayeeName}
+                onChange={(e) => setUpiPayeeName(e.target.value)}
+                placeholder={c.upiPayeeNamePlaceholder}
+                className="w-full px-3 py-2 text-sm bg-[#F9FAFB] border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+          </div>
+        </div>
+
         <button
           type="submit"
           disabled={savingProfile}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-lg cursor-pointer disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer disabled:opacity-60"
         >
           <Save className="w-3.5 h-3.5" />
           {savingProfile ? t.loading : t.save}
@@ -559,6 +628,55 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
             ))}
           </div>
         )}
+      </section>
+
+      {/* Backup & Export Data (UTF-8 BOM CSV for Excel) */}
+      <section className="bg-white border border-[#D1D5DB] rounded-xl p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet className="w-4 h-4 text-[#0F766E] shrink-0" />
+          <div>
+            <h2 className="text-sm font-bold text-[#111827]">{c.backupExportTitle}</h2>
+            <p className="text-xs text-[#4B5563]">{c.backupExportSub}</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const ok = exportSalesCsvFile(sales, language);
+              onNotify(ok ? c.exportSuccessSales : c.exportEmptySales, ok ? 'success' : 'info');
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111827] bg-white hover:bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+            <span>{c.exportSalesCsv}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const ok = exportInventoryCsvFile(products, language);
+              onNotify(
+                ok ? c.exportSuccessInventory : c.exportEmptyInventory,
+                ok ? 'success' : 'info'
+              );
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111827] bg-white hover:bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+            <span>{c.exportInventoryCsv}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const ok = exportUdhaarCsvFile(udhaarEntries, language);
+              onNotify(ok ? c.exportSuccessUdhaar : c.exportEmptyUdhaar, ok ? 'success' : 'info');
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111827] bg-white hover:bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+            <span>{c.exportUdhaarCsv}</span>
+          </button>
+        </div>
       </section>
 
       {/* JSON Backup & Restore */}

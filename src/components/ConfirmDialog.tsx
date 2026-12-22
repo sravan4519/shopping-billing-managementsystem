@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmDialogProps {
@@ -22,16 +22,24 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [open]);
+
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 ds-modal-backdrop flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/40 ds-modal-backdrop flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
     >
-      <div className="ds-modal-panel bg-white border border-[#D1D5DB] rounded-lg max-w-md w-full p-5 space-y-4">
+      <div className="ds-modal-panel bg-white border border-[#D1D5DB] rounded-xl max-w-md w-full p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <AlertTriangle
@@ -45,7 +53,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             onClick={onCancel}
             aria-label="Close"
-            className="p-1 text-[#6B7280] hover:text-[#111827] rounded cursor-pointer"
+            className="p-1.5 text-[#6B7280] hover:text-[#111827] rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -55,14 +63,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="ds-btn px-4 py-2 text-xs font-semibold text-[#111827] bg-[#F4F6F8] border border-[#D1D5DB] hover:bg-[#E5E7EB] rounded-lg cursor-pointer"
+            className="ds-btn min-h-[44px] px-4 py-2 text-xs font-semibold text-[#111827] bg-[#F4F6F8] border border-[#D1D5DB] hover:bg-[#E5E7EB] rounded-lg cursor-pointer"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`ds-btn px-4 py-2 text-xs font-bold text-white rounded-lg cursor-pointer ${
+            className={`ds-btn min-h-[44px] px-4 py-2 text-xs font-bold text-white rounded-lg cursor-pointer ${
               danger
                 ? 'bg-[#DC2626] hover:bg-red-700'
                 : 'bg-[#0F766E] hover:bg-[#115E59]'

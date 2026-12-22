@@ -25,8 +25,20 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isPhoneAuth() {
+      return isSignedIn()
+        && (
+          ('firebase' in request.auth.token
+            && request.auth.token.firebase.sign_in_provider == 'phone')
+          || ('phone_number' in request.auth.token
+            && request.auth.token.phone_number is string
+            && request.auth.token.phone_number.size() >= 8)
+        );
+    }
+
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && (request.auth.token.email_verified == true || isPhoneAuth());
     }
 
     function isOwner(userId) {
@@ -96,7 +108,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'displayName', 'preferredLanguage', 'theme',
-          'shopId', 'onboardingComplete', 'createdAt', 'updatedAt'
+          'shopId', 'onboardingComplete', 'welcomeEmailSent', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
@@ -106,8 +118,34 @@ service cloud.firestore {
         && data.shopId == userId
         && isValidId(data.shopId)
         && data.onboardingComplete is bool
+        && (!('welcomeEmailSent' in data) || data.welcomeEmailSent is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidMailMessage(msg) {
+      return msg is map
+        && msg.keys().hasAll(['subject', 'text', 'html'])
+        && msg.keys().hasOnly(['subject', 'text', 'html'])
+        && isNonEmptyStr(msg.subject, 200)
+        && isNonEmptyStr(msg.text, 5000)
+        && isNonEmptyStr(msg.html, 12000);
+    }
+
+    function isValidMailDoc(data) {
+      return data.keys().hasAll(['ownerId', 'to', 'message', 'type', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'to', 'message', 'type', 'createdAt'])
+        && data.ownerId == request.auth.uid
+        && data.to is list
+        && data.to.size() == 1
+        && data.to[0] is string
+        && data.to[0].size() >= 5
+        && data.to[0].size() <= 180
+        && ('email' in request.auth.token)
+        && data.to[0] == request.auth.token.email
+        && data.type == 'welcome'
+        && isValidMailMessage(data.message)
+        && data.createdAt is timestamp;
     }
 
     function isValidUserPrivateInfo(data, userId) {
@@ -128,7 +166,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'shopType', 'language', 'address',
-          'phone', 'gstNumber', 'defaultLowStockThreshold', 'currency',
+          'phone', 'gstNumber', 'upiId', 'upiPayeeName',
+          'defaultLowStockThreshold', 'currency',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == shopId
@@ -139,6 +178,12 @@ service cloud.firestore {
         && isBoundedStr(data.address, 300)
         && isBoundedStr(data.phone, 32)
         && isBoundedStr(data.gstNumber, 32)
+        && (!('upiId' in data) || (
+          data.upiId is string
+          && data.upiId.size() <= 100
+          && (data.upiId.size() == 0 || data.upiId.matches('^[^@\\s]+@[^@\\s]+$'))
+        ))
+        && (!('upiPayeeName' in data) || isBoundedStr(data.upiPayeeName, 120))
         && data.defaultLowStockThreshold is number
         && data.defaultLowStockThreshold >= 0
         && data.defaultLowStockThreshold <= 100000
@@ -187,7 +232,7 @@ service cloud.firestore {
           'ownerId', 'shopId', 'sku', 'name', 'category', 'unit',
           'barcode', 'imageUrl', 'purchasePrice', 'sellingPrice',
           'gstRate', 'quantity', 'minStockLevel', 'supplierName',
-          'expiryDate', 'createdAt', 'updatedAt'
+          'mfgDate', 'expiryDate', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && data.shopId == shopId
@@ -211,6 +256,7 @@ service cloud.firestore {
         && data.minStockLevel >= 0
         && data.minStockLevel <= 1000000
         && isBoundedStr(data.supplierName, 120)
+        && (!('mfgDate' in data) || isBoundedStr(data.mfgDate, 20))
         && isBoundedStr(data.expiryDate, 20)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -232,7 +278,7 @@ service cloud.firestore {
         && isNonEmptyStr(data.invoiceNo, 40)
         && isNonEmptyStr(data.customerName, 120)
         && isBoundedStr(data.customerPhone, 32)
-        && data.paymentMethod in ['Cash', 'UPI', 'Card']
+        && data.paymentMethod in ['Cash', 'UPI', 'Card', 'Udhaar']
         && data.subtotal is number && data.subtotal >= 0
         && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100
         && data.discountAmount is number && data.discountAmount >= 0
@@ -384,7 +430,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'shopId', 'customerName', 'phone', 'amount',
-          'note', 'status', 'paidDate', 'createdAt', 'updatedAt'
+          'note', 'photoUrl', 'status', 'paidDate', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == request.auth.uid
         && data.shopId == shopId
@@ -392,6 +438,7 @@ service cloud.firestore {
         && isBoundedStr(data.phone, 32)
         && data.amount is number && data.amount > 0 && data.amount <= 10000000
         && isBoundedStr(data.note, 240)
+        && (!('photoUrl' in data) || isValidImageUrl(data.photoUrl))
         && data.status in ['pending', 'paid']
         && isBoundedStr(data.paidDate, 20)
         && data.createdAt is timestamp
@@ -417,7 +464,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'preferredLanguage', 'theme', 'onboardingComplete', 'updatedAt'
+          'displayName', 'preferredLanguage', 'theme', 'onboardingComplete', 'welcomeEmailSent', 'updatedAt'
         ]);
       allow delete: if isVerifiedOwner(userId) && isValidId(userId);
 
@@ -459,7 +506,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'shopType', 'language', 'address', 'phone',
-          'gstNumber', 'defaultLowStockThreshold', 'updatedAt'
+          'gstNumber', 'upiId', 'upiPayeeName', 'defaultLowStockThreshold', 'updatedAt'
         ]);
       allow delete: if isVerifiedOwner(shopId) && isValidId(shopId);
 
@@ -523,7 +570,7 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'sku', 'name', 'category', 'unit', 'barcode', 'imageUrl',
               'purchasePrice', 'sellingPrice', 'gstRate', 'quantity',
-              'minStockLevel', 'supplierName', 'expiryDate', 'updatedAt'
+              'minStockLevel', 'supplierName', 'mfgDate', 'expiryDate', 'updatedAt'
             ])
           );
         allow delete: if isExistingShopOwner(shopId) && isValidId(productId);
@@ -654,6 +701,20 @@ service cloud.firestore {
           ]);
         allow delete: if isExistingShopOwner(shopId) && isValidId(entryId);
       }
+    }
+
+    // ------------------------------------------------------------------
+    // /mail/{mailId} — Trigger Email from Firestore extension queue
+    // One-time welcome email per authenticated verified user (mailId == uid)
+    // ------------------------------------------------------------------
+    match /mail/{mailId} {
+      allow read: if false;
+      allow create: if isVerifiedOwner(mailId)
+        && isValidId(mailId)
+        && isValidMailDoc(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

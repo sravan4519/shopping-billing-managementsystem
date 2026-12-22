@@ -10,6 +10,13 @@ import {
   YAxis,
 } from 'recharts';
 import { formatINR } from '../data/initialData';
+import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import {
+  downloadUtf8Csv,
+  exportInventoryCsvFile,
+  exportSalesCsvFile,
+  exportUdhaarCsvFile,
+} from '../lib/commerceUtils';
 import { fetchAllSaleItemsForReport } from '../lib/shopService';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -18,6 +25,7 @@ import {
   SaleDoc,
   ShopDoc,
   ShopProductDoc,
+  UdhaarDoc,
 } from '../types/shop';
 
 interface ShopReportsViewProps {
@@ -27,26 +35,8 @@ interface ShopReportsViewProps {
   products: ShopProductDoc[];
   sales: SaleDoc[];
   purchases: PurchaseDoc[];
-}
-
-function downloadCsv(filename: string, csv: string) {
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
-function escapeCsvCell(val: string | number): string {
-  const s = String(val ?? '');
-  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
+  udhaarEntries?: UdhaarDoc[];
+  onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
 export const ShopReportsView: React.FC<ShopReportsViewProps> = ({
@@ -56,8 +46,11 @@ export const ShopReportsView: React.FC<ShopReportsViewProps> = ({
   products,
   sales,
   purchases,
+  udhaarEntries = [],
+  onNotify,
 }) => {
   const t = TRANSLATIONS[language];
+  const c = COMMERCE_I18N[language];
   const [topSold, setTopSold] = useState<{ name: string; quantity: number; revenue: number }[]>([]);
   const [loadingTop, setLoadingTop] = useState(false);
 
@@ -135,66 +128,50 @@ export const ShopReportsView: React.FC<ShopReportsViewProps> = ({
   }, [products, sales, purchases]);
 
   const exportInventoryCsv = () => {
-    const header = 'SKU,Name,Category,Unit,Quantity,MinStock,PurchasePrice,SellingPrice,GST,Supplier,ExpiryDate';
-    const rows = products.map((p) =>
-      [
-        p.sku,
-        p.name,
-        p.category,
-        p.unit,
-        p.quantity,
-        p.minStockLevel,
-        p.purchasePrice,
-        p.sellingPrice,
-        p.gstRate,
-        p.supplierName,
-        p.expiryDate,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
-    downloadCsv(`${shop.name.replace(/\s+/g, '_')}_inventory.csv`, [header, ...rows].join('\n'));
+    const ok = exportInventoryCsvFile(products, language);
+    onNotify?.(ok ? c.exportSuccessInventory : c.exportEmptyInventory, ok ? 'success' : 'info');
   };
 
   const exportSalesCsv = () => {
-    const header = 'InvoiceNo,Date,Customer,Phone,PaymentMethod,Items,Subtotal,Discount,GST,GrandTotal';
-    const rows = sales.map((s) =>
-      [
-        s.invoiceNo,
-        s.createdAt?.toDate?.().toISOString().slice(0, 10) ?? '',
-        s.customerName,
-        s.customerPhone,
-        s.paymentMethod,
-        s.itemCount,
-        s.subtotal,
-        s.discountAmount,
-        s.totalGst,
-        s.grandTotal,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
-    downloadCsv(`${shop.name.replace(/\s+/g, '_')}_sales.csv`, [header, ...rows].join('\n'));
+    const ok = exportSalesCsvFile(sales, language);
+    onNotify?.(ok ? c.exportSuccessSales : c.exportEmptySales, ok ? 'success' : 'info');
+  };
+
+  const exportUdhaarCsv = () => {
+    const ok = exportUdhaarCsvFile(udhaarEntries, language);
+    onNotify?.(ok ? c.exportSuccessUdhaar : c.exportEmptyUdhaar, ok ? 'success' : 'info');
   };
 
   const exportPurchasesCsv = () => {
-    const header = 'ReferenceNo,Date,Product,Supplier,Quantity,UnitCost,TotalCost,ExpiryDate,Notes';
-    const rows = purchases.map((p) =>
-      [
-        p.referenceNo,
-        p.createdAt?.toDate?.().toISOString().slice(0, 10) ?? '',
-        p.productName,
-        p.supplierName,
-        p.quantity,
-        p.unitCost,
-        p.totalCost,
-        p.expiryDate,
-        p.notes,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
-    downloadCsv(`${shop.name.replace(/\s+/g, '_')}_purchases.csv`, [header, ...rows].join('\n'));
+    if (purchases.length === 0) {
+      onNotify?.('No purchase records to export yet.', 'info');
+      return;
+    }
+    const headers = [
+      'Reference No',
+      'Date',
+      'Product',
+      'Supplier',
+      'Quantity',
+      'Unit Cost',
+      'Total Cost',
+      'Expiry Date',
+      'Notes',
+    ];
+    const rows = purchases.map((p) => [
+      p.referenceNo,
+      p.createdAt?.toDate?.().toISOString().slice(0, 10) ?? '',
+      p.productName,
+      p.supplierName,
+      p.quantity,
+      p.unitCost.toFixed(2),
+      p.totalCost.toFixed(2),
+      p.expiryDate,
+      p.notes,
+    ]);
+    const today = new Date().toISOString().slice(0, 10);
+    downloadUtf8Csv(`DukanSmart_Purchases_${today}.csv`, headers, rows);
+    onNotify?.('Purchases CSV exported.', 'success');
   };
 
   return (
@@ -211,38 +188,58 @@ export const ShopReportsView: React.FC<ShopReportsViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
-            onClick={exportInventoryCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Inventory CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportSalesCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Sales CSV
-          </button>
-          <button
-            type="button"
-            onClick={exportPurchasesCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Purchases CSV
-          </button>
-          <button
-            type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             {t.exportPdf}
           </button>
         </div>
       </div>
+
+      {/* Backup & Export Data */}
+      <section className="bg-white border border-[#D1D5DB] rounded-xl p-4 sm:p-5 print:hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#111827]">{c.backupExportTitle}</h2>
+            <p className="text-xs text-[#6B7280] mt-0.5">{c.backupExportSub}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={exportSalesCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+              {c.exportSalesCsv}
+            </button>
+            <button
+              type="button"
+              onClick={exportInventoryCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+              {c.exportInventoryCsv}
+            </button>
+            <button
+              type="button"
+              onClick={exportUdhaarCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+              {c.exportUdhaarCsv}
+            </button>
+            <button
+              type="button"
+              onClick={exportPurchasesCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+              Purchases CSV
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

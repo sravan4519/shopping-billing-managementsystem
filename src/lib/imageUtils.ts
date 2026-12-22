@@ -92,3 +92,121 @@ export async function compressImageFile(file: File): Promise<string> {
 
   throw new Error('Could not compress this image small enough. Please try another photo.');
 }
+
+/**
+ * Resizes and center-crops a customer photo to a compact 150x150px JPEG data URL
+ * so avatars remain sharp in circular previews without bloating storage.
+ */
+export async function compressCustomerAvatar(file: File): Promise<string> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Image is too large. Please pick a photo under 12 MB.');
+  }
+
+  const img = await loadImageFromFile(file);
+  const attempts: Array<[number, number]> = [
+    [150, 0.74],
+    [150, 0.6],
+    [120, 0.55],
+  ];
+
+  for (const [size, quality] of attempts) {
+    const dataUrl = renderCompressedJpeg(img, size, quality);
+    if (dataUrl.length <= MAX_IMAGE_STR_LEN) {
+      return dataUrl;
+    }
+  }
+
+  throw new Error('Could not compress this photo small enough. Please try another photo.');
+}
+
+export interface ScannedLabelImage {
+  mimeType: 'image/jpeg';
+  base64Data: string;
+}
+
+/**
+ * Resizes a captured product label photo proportionally (no cropping, so printed
+ * MRP/date stamps near edges remain readable) to max 1024px wide at JPEG 0.8.
+ */
+export async function compressLabelPhotoForScan(file: File): Promise<ScannedLabelImage> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('Image is too large. Please take a closer photo under 15 MB.');
+  }
+
+  const img = await loadImageFromFile(file);
+  const srcW = img.naturalWidth || img.width || 1024;
+  const srcH = img.naturalHeight || img.height || 1024;
+  const scale = Math.min(1, 1024 / srcW, 1400 / srcH);
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to process image in this browser.');
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+  const prefix = 'data:image/jpeg;base64,';
+  const base64Data = dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : '';
+  if (!base64Data) {
+    throw new Error('Failed to encode captured photo.');
+  }
+  return { mimeType: 'image/jpeg', base64Data };
+}
+
+/**
+ * Resizes a selected customer photo proportionally (no center-crop, so faces
+ * near edges are preserved) to max 512px for fast server-side human verification.
+ */
+export async function compressPhotoForFaceCheck(file: File): Promise<ScannedLabelImage> {
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    throw new Error('Image is too large. Please pick a photo under 12 MB.');
+  }
+
+  const img = await loadImageFromFile(file);
+  const srcW = img.naturalWidth || img.width || 512;
+  const srcH = img.naturalHeight || img.height || 512;
+  const scale = Math.min(1, 512 / srcW, 512 / srcH);
+  const targetW = Math.max(1, Math.round(srcW * scale));
+  const targetH = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Unable to process image in this browser.');
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+  const prefix = 'data:image/jpeg;base64,';
+  const base64Data = dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : '';
+  if (!base64Data) {
+    throw new Error('Failed to encode selected photo.');
+  }
+  return { mimeType: 'image/jpeg', base64Data };
+}

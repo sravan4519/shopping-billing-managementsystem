@@ -1,8 +1,43 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Minus, Plus, Printer, Search, ShoppingCart, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FileText,
+  MessageCircle,
+  Minus,
+  Plus,
+  Printer,
+  ScanBarcode,
+  Search,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { formatINR } from '../data/initialData';
 import { TRANSLATIONS } from '../i18n/translations';
-import { fetchSaleItems, recordSaleAtomic } from '../lib/shopService';
+import { SCANNER_I18N } from '../i18n/scannerTranslations';
+import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import {
+  CameraAccessResult,
+  isRetailBarcode,
+  lookupOpenFoodFacts,
+  normalizeCode,
+  parseQrPayload,
+  requestCameraStream,
+  stopMediaStream,
+} from '../lib/barcodeLookup';
+import {
+  buildWhatsAppBillUrl,
+  downloadInvoicePdf,
+  exportSalesCsvFile,
+  formatInvoiceDateTime,
+} from '../lib/commerceUtils';
+import {
+  addUdhaarEntry,
+  fetchSaleItems,
+  findProductByBarcode,
+  recordSaleAtomic,
+} from '../lib/shopService';
 import {
   AppLanguage,
   NotificationDoc,
@@ -12,6 +47,8 @@ import {
   ShopProductDoc,
 } from '../types/shop';
 import { ProductThumb } from './ProductThumb';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { UpiQrCard } from './UpiQrCard';
 
 interface ShopSalesViewProps {
   shopId: string;
@@ -20,8 +57,10 @@ interface ShopSalesViewProps {
   products: ShopProductDoc[];
   sales: SaleDoc[];
   notifications: NotificationDoc[];
-  onNotify: (msg: string) => void;
+  onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   onGoToInventory: () => void;
+  onGoToSettings?: () => void;
+  onAddMissingProduct?: (prefill: { barcode: string; name?: string; imageUrl?: string }) => void;
 }
 
 export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
@@ -33,17 +72,53 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
   notifications,
   onNotify,
   onGoToInventory,
+  onGoToSettings,
+  onAddMissingProduct,
 }) => {
   const t = TRANSLATIONS[language];
+  const s = SCANNER_I18N[language];
+  const c = COMMERCE_I18N[language];
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<{ productId: string; quantity: number }[]>([]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI' | 'Card'>('Cash');
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI' | 'Card' | 'Udhaar'>('Cash');
   const [discountPercent, setDiscountPercent] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [viewingSale, setViewingSale] = useState<{ sale: SaleDoc; items: SaleItemDoc[] } | null>(null);
+  const [viewingSale, setViewingSale] = useState<{
+    sale: SaleDoc;
+    items: SaleItemDoc[];
+    justSaved?: boolean;
+  } | null>(null);
+  const [busySaleActionId, setBusySaleActionId] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [cameraResult, setCameraResult] = useState<CameraAccessResult | null>(null);
+  const [missingScan, setMissingScan] = useState<{
+    barcode: string;
+    name?: string;
+    imageUrl?: string;
+    loading: boolean;
+  } | null>(null);
+
+  const openCameraScanner = async () => {
+    const res = await requestCameraStream();
+    setCameraResult(res);
+    setScannerOpen(true);
+  };
+
+  const closeCameraScanner = () => {
+    setScannerOpen(false);
+    stopMediaStream(cameraResult?.stream);
+    setCameraResult(null);
+  };
+
+  useEffect(() => {
+    document.body.style.overflow = viewingSale ? 'hidden' : '';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [viewingSale]);
 
   const productMap = useMemo(() => {
     const map = new Map<string, ShopProductDoc>();
@@ -72,19 +147,19 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
     let month = 0;
     let todayCash = 0;
     let todayUpi = 0;
-    let todayCard = 0;
+    let todayOther = 0;
     for (const s of sales) {
       const ts = s.createdAt?.toDate?.()?.getTime?.() ?? Date.now();
       if (ts >= startToday) {
         today += s.grandTotal;
         if (s.paymentMethod === 'Cash') todayCash += s.grandTotal;
         else if (s.paymentMethod === 'UPI') todayUpi += s.grandTotal;
-        else todayCard += s.grandTotal;
+        else todayOther += s.grandTotal;
       }
       if (ts >= weekAgo) week += s.grandTotal;
       if (ts >= monthAgo) month += s.grandTotal;
     }
-    return { today, week, month, todayCash, todayUpi, todayCard };
+    return { today, week, month, todayCash, todayUpi, todayCard: todayOther };
   }, [sales]);
 
   const cartLines = useMemo(() => {
@@ -146,6 +221,11 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
     });
   };
 
+  const nextInvoiceNo = useMemo(
+    () => `INV-${String(1001 + sales.length).padStart(4, '0')}`,
+    [sales.length]
+  );
+
   const handleCompleteSale = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -155,22 +235,66 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
     }
     setSubmitting(true);
     try {
-      const invoiceNo = `INV-${String(1001 + sales.length).padStart(4, '0')}`;
-      await recordSaleAtomic({
+      const invoiceNo = nextInvoiceNo;
+      const safeCustomer = customerName.trim() || 'Walk-in Customer';
+      const safePhone = customerPhone.trim();
+      const savedSale = await recordSaleAtomic({
         shopId,
         invoiceNo,
-        customerName: customerName.trim() || 'Walk-in Customer',
-        customerPhone: customerPhone.trim(),
+        customerName: safeCustomer,
+        customerPhone: safePhone,
         paymentMethod,
         discountPercent,
         items: cartLines.rows.map((r) => ({ product: r.product, quantity: r.quantity })),
         existingNotifications: notifications,
       });
+
+      // Automatically build SaleItemDoc snapshot so WhatsApp & PDF are ready instantaneously (works offline too!)
+      const savedItems: SaleItemDoc[] = cartLines.rows.map((r, idx) => {
+        const factor =
+          cartLines.subtotal > 0 ? (cartLines.subtotal - cartLines.discAmt) / cartLines.subtotal : 1;
+        const discountedBase = r.lineSub * factor;
+        const lineGst = Number(((discountedBase * r.product.gstRate) / 100).toFixed(2));
+        const lineTotal = Number((discountedBase + lineGst).toFixed(2));
+        return {
+          id: `local_${savedSale.id}_${idx}`,
+          ownerId: shopId,
+          shopId,
+          saleId: savedSale.id,
+          productId: r.product.id,
+          productName: r.product.name,
+          unit: r.product.unit,
+          quantity: r.quantity,
+          unitPrice: r.product.sellingPrice,
+          gstRate: r.product.gstRate,
+          lineSubtotal: r.lineSub,
+          lineGst,
+          lineTotal,
+        };
+      });
+
+      // If Udhaar was chosen at checkout, auto-log it into the pending Udhaar ledger
+      if (paymentMethod === 'Udhaar' && savedSale.grandTotal > 0) {
+        try {
+          await addUdhaarEntry(shopId, {
+            customerName: safeCustomer,
+            phone: safePhone,
+            amount: savedSale.grandTotal,
+            note: `Invoice ${invoiceNo}`,
+          });
+          onNotify(`${c.billSavedReady} ${c.udhaarAutoLoggedToast}`, 'success');
+        } catch {
+          onNotify(`Sale ${invoiceNo} saved. Please verify Udhaar entry manually.`, 'info');
+        }
+      } else {
+        onNotify(c.billSavedReady, 'success');
+      }
+
       setCart([]);
       setCustomerName('');
       setCustomerPhone('');
       setDiscountPercent(0);
-      onNotify(`Sale ${invoiceNo} saved and inventory updated.`);
+      setViewingSale({ sale: savedSale, items: savedItems, justSaved: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete sale.');
     } finally {
@@ -183,17 +307,64 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
       const items = await fetchSaleItems(shopId, sale.id);
       setViewingSale({ sale, items });
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Unable to load sale items.');
+      onNotify(err instanceof Error ? err.message : 'Unable to load sale items.', 'error');
+    }
+  };
+
+  const handleDownloadPdfForSale = (sale: SaleDoc, items: SaleItemDoc[]) => {
+    try {
+      downloadInvoicePdf({ sale, items, shop, language });
+      onNotify(c.pdfGenerated, 'success');
+    } catch (err) {
+      console.error('PDF error:', err);
+      onNotify(c.pdfError, 'error');
+    }
+  };
+
+  const handleQuickRowPdf = async (sale: SaleDoc) => {
+    setBusySaleActionId(sale.id);
+    try {
+      const items = await fetchSaleItems(shopId, sale.id);
+      handleDownloadPdfForSale(sale, items);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : c.pdfError, 'error');
+    } finally {
+      setBusySaleActionId(null);
+    }
+  };
+
+  const handleQuickRowWhatsApp = async (sale: SaleDoc) => {
+    setBusySaleActionId(sale.id);
+    try {
+      const items = await fetchSaleItems(shopId, sale.id);
+      setViewingSale({ sale, items });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to load sale items.', 'error');
+    } finally {
+      setBusySaleActionId(null);
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          {t.salesTitle}
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">{t.salesSub}</p>
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {t.salesTitle}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">{t.salesSub}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            const ok = exportSalesCsvFile(sales, language);
+            onNotify(ok ? c.exportSuccessSales : c.exportEmptySales, ok ? 'success' : 'info');
+          }}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111827] bg-white hover:bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg cursor-pointer shrink-0 self-start sm:self-auto"
+        >
+          <Download className="w-3.5 h-3.5 text-[#0F766E]" />
+          <span>{c.exportSalesCsv}</span>
+        </button>
       </div>
 
       {/* Daily / Weekly / Monthly Summary */}
@@ -240,7 +411,7 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
             </div>
           </div>
           <div className="p-3 rounded-lg bg-[#F4F6F8] border border-[#D1D5DB]">
-            <div className="text-xs font-semibold text-[#4B5563]">Card Payments</div>
+            <div className="text-xs font-semibold text-[#4B5563]">Card / Udhaar</div>
             <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-[#111827]">
               {formatINR(summary.todayCard)}
             </div>
@@ -251,17 +422,67 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
       {/* Sale Entry Split */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <section className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-slate-200 dark:border-slate-800">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t.search}
-                className="w-full pl-9 pr-4 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-              />
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t.search}
+                  className="w-full pl-9 pr-4 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void openCameraScanner()}
+                aria-label={s.scanButton}
+                title={s.scanButton}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F766E] bg-white hover:bg-[#F0FDFA] border border-[#0F766E] rounded-lg cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <ScanBarcode className="w-4 h-4" />
+                <span>{s.scanShort}</span>
+              </button>
             </div>
+
+            {missingScan && (
+              <div className="p-3 rounded-lg bg-[#FFFBEB] border border-[#FCD34D] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+                <div className="min-w-0 text-[#92400E]">
+                  <div className="font-bold">{s.saleNotFoundTitle}</div>
+                  <div className="truncate">
+                    {s.saleNotFoundBody} <span className="font-mono font-semibold">{missingScan.barcode}</span>
+                    {missingScan.loading ? ` · ${s.lookingUp}` : missingScan.name ? ` · ${missingScan.name}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prefill = {
+                        barcode: missingScan.barcode,
+                        name: missingScan.name,
+                        imageUrl: missingScan.imageUrl,
+                      };
+                      setMissingScan(null);
+                      if (onAddMissingProduct) onAddMissingProduct(prefill);
+                      else onGoToInventory();
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    {s.addToInventoryBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMissingScan(null)}
+                    aria-label={s.dismiss}
+                    className="p-1 text-[#92400E] hover:text-[#111827] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {filteredProducts.length === 0 ? (
@@ -391,7 +612,7 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 {t.discount} (%)
@@ -402,23 +623,23 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
                 max="100"
                 value={discountPercent}
                 onChange={(e) => setDiscountPercent(Number(e.target.value))}
-                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 border border-[#D1D5DB] rounded-lg"
               />
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 {t.paymentMode}
               </label>
-              <div className="grid grid-cols-3 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                {(['Cash', 'UPI', 'Card'] as const).map((mode) => (
+              <div className="grid grid-cols-4 gap-1 p-0.5 bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg">
+                {(['Cash', 'UPI', 'Card', 'Udhaar'] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => setPaymentMethod(mode)}
-                    className={`py-1 text-xs font-medium rounded cursor-pointer ${
+                    className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
                       paymentMethod === mode
-                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500'
+                        ? 'bg-[#0F766E] text-white'
+                        : 'text-[#374151] hover:bg-white'
                     }`}
                   >
                     {mode}
@@ -447,6 +668,19 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
             </div>
           </div>
 
+          {paymentMethod === 'UPI' && cartLines.grandTotal > 0 && (
+            <UpiQrCard
+              upiId={shop.upiId}
+              upiPayeeName={shop.upiPayeeName}
+              shopName={shop.name}
+              amount={cartLines.grandTotal}
+              invoiceNote={`${nextInvoiceNo} - ${shop.name}`}
+              language={language}
+              onGoToSettings={() => onGoToSettings?.()}
+              onCopied={(msg) => onNotify(msg, 'success')}
+            />
+          )}
+
           {error && (
             <div className="p-2.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 rounded-lg border border-red-200 dark:border-red-900">
               {error}
@@ -456,9 +690,16 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
           <button
             type="submit"
             disabled={submitting || cartLines.rows.length === 0}
-            className="ds-btn w-full py-2.5 text-sm font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-lg disabled:opacity-50 cursor-pointer"
+            className="ds-btn w-full min-h-[44px] py-2.5 text-sm font-bold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg disabled:opacity-50 cursor-pointer inline-flex items-center justify-center gap-2"
           >
-            {submitting ? t.loading : t.completeSale}
+            {paymentMethod === 'UPI' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+            <span>
+              {submitting
+                ? t.loading
+                : paymentMethod === 'UPI'
+                ? c.markPaymentReceivedBtn
+                : t.completeSale}
+            </span>
           </button>
         </form>
       </div>
@@ -497,14 +738,36 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
                     <td className="py-2.5 px-2 text-right font-mono text-xs font-semibold">
                       {formatINR(s.grandTotal)}
                     </td>
-                    <td className="py-2.5 pl-2 pr-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openSaleDetails(s)}
-                        className="text-xs font-medium text-[#0E7490] hover:underline cursor-pointer"
-                      >
-                        View
-                      </button>
+                    <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busySaleActionId === s.id}
+                          onClick={() => void handleQuickRowWhatsApp(s)}
+                          title={c.shareWhatsApp}
+                          aria-label={c.shareWhatsApp}
+                          className="p-1.5 rounded-md text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#86EFAC] cursor-pointer disabled:opacity-50"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busySaleActionId === s.id}
+                          onClick={() => void handleQuickRowPdf(s)}
+                          title={c.downloadPdf}
+                          aria-label={c.downloadPdf}
+                          className="p-1.5 rounded-md text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] cursor-pointer disabled:opacity-50"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSaleDetails(s)}
+                          className="px-2 py-1 text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -517,14 +780,14 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
       {/* Sale GST Receipt Modal (Print / One-Click Download) */}
       {viewingSale && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 ds-modal-backdrop flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-black/40 ds-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
-          <div className="ds-modal-panel print-receipt-root bg-white border border-[#D1D5DB] rounded-lg max-w-md w-full overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#D1D5DB] flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-[#111827]">{shop.name}</h3>
+          <div className="ds-modal-panel print-receipt-root w-full h-full sm:h-auto sm:max-w-md sm:max-h-[90dvh] flex flex-col bg-white sm:border border-[#D1D5DB] sm:rounded-xl overflow-hidden">
+            <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-[#D1D5DB] flex items-start justify-between gap-2 bg-white">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#111827] truncate">{shop.name}</h3>
                 <p className="text-xs text-[#4B5563]">
                   GST Bill · {viewingSale.sale.invoiceNo}
                   {shop.gstNumber ? ` · GSTIN: ${shop.gstNumber}` : ''}
@@ -536,16 +799,29 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setViewingSale(null)}
-                className="p-1 text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                aria-label={t.close}
+                className="shrink-0 w-10 h-10 -mr-1 -mt-1 flex items-center justify-center rounded-lg text-[#6B7280] hover:text-[#111827] hover:bg-[#F4F6F8] cursor-pointer print:hidden"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-sm font-mono text-[#111827]">
-              <div className="text-xs font-sans text-[#4B5563] pb-2 border-b border-[#E5E7EB]">
-                Customer: <strong className="text-[#111827]">{viewingSale.sale.customerName}</strong>
-                {viewingSale.sale.customerPhone ? ` (${viewingSale.sale.customerPhone})` : ''} ·{' '}
-                Mode: <strong>{viewingSale.sale.paymentMethod}</strong>
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain ds-touch-scroll p-4 sm:p-5 space-y-3 text-sm font-mono text-[#111827]">
+              {viewingSale.justSaved && (
+                <div className="font-sans p-2.5 rounded-lg bg-[#DCFCE7] border border-[#86EFAC] text-[#15803D] text-xs font-semibold flex items-center gap-2 print:hidden">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{c.billSavedReady}</span>
+                </div>
+              )}
+              <div className="text-xs font-sans text-[#4B5563] pb-2 border-b border-[#E5E7EB] space-y-0.5">
+                <div>
+                  {c.dateLabel}: <strong className="text-[#111827]">{formatInvoiceDateTime(viewingSale.sale)}</strong>
+                </div>
+                <div>
+                  {c.customerLabel}: <strong className="text-[#111827]">{viewingSale.sale.customerName}</strong>
+                  {viewingSale.sale.customerPhone ? ` (${viewingSale.sale.customerPhone})` : ''} ·{' '}
+                  {c.paymentModeLabel}: <strong>{viewingSale.sale.paymentMethod}</strong>
+                </div>
+                {shop.address && <div className="text-[11px] text-[#6B7280]">{shop.address}</div>}
               </div>
               <div className="divide-y divide-[#E5E7EB]">
                 {viewingSale.items.map((item) => (
@@ -568,12 +844,12 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
               </div>
               <div className="pt-2 border-t border-[#D1D5DB] space-y-1 text-xs">
                 <div className="flex justify-between">
-                  <span>{t.subtotal}</span>
+                  <span>{c.subtotalLabel}</span>
                   <span className="tabular-nums">{formatINR(viewingSale.sale.subtotal)}</span>
                 </div>
                 {viewingSale.sale.discountAmount > 0 && (
                   <div className="flex justify-between text-[#15803D]">
-                    <span>{t.discount} ({viewingSale.sale.discountPercent}%)</span>
+                    <span>{c.discountLabel} ({viewingSale.sale.discountPercent}%)</span>
                     <span className="tabular-nums">− {formatINR(viewingSale.sale.discountAmount)}</span>
                   </div>
                 )}
@@ -586,69 +862,46 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
                   <span className="tabular-nums">{formatINR(viewingSale.sale.totalGst / 2)}</span>
                 </div>
                 <div className="flex justify-between text-base font-bold pt-2 border-t border-[#D1D5DB]">
-                  <span>{t.grandTotal}</span>
+                  <span>{c.grandTotalLabel}</span>
                   <span className="tabular-nums">{formatINR(viewingSale.sale.grandTotal)}</span>
                 </div>
               </div>
             </div>
-            <div className="px-5 py-3.5 border-t border-[#D1D5DB] bg-[#F9FAFB] flex flex-wrap justify-end gap-2 print:hidden">
+            <div className="shrink-0 px-4 sm:px-5 py-3.5 border-t border-[#D1D5DB] bg-white flex flex-wrap justify-end gap-2 print:hidden">
+              <a
+                href={buildWhatsAppBillUrl({
+                  sale: viewingSale.sale,
+                  items: viewingSale.items,
+                  shop,
+                  language,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{c.shareWhatsApp}</span>
+              </a>
               <button
                 type="button"
-                onClick={() => {
-                  const s = viewingSale.sale;
-                  const lines = [
-                    '================================================',
-                    shop.name.toUpperCase(),
-                    shop.address || '',
-                    shop.phone ? `Phone: ${shop.phone}` : '',
-                    shop.gstNumber ? `GSTIN: ${shop.gstNumber}` : '',
-                    '------------------------------------------------',
-                    `TAX INVOICE / BILL: ${s.invoiceNo}`,
-                    `Customer: ${s.customerName}${s.customerPhone ? ` (${s.customerPhone})` : ''}`,
-                    `Payment Mode: ${s.paymentMethod}`,
-                    '------------------------------------------------',
-                    ...viewingSale.items.map(
-                      (i) =>
-                        `${i.productName} | ${i.quantity} x ${i.unitPrice.toFixed(2)} | GST ${i.gstRate}% | Rs.${i.lineTotal.toFixed(2)}`
-                    ),
-                    '------------------------------------------------',
-                    `Subtotal: Rs.${s.subtotal.toFixed(2)}`,
-                    `Discount (${s.discountPercent}%): -Rs.${s.discountAmount.toFixed(2)}`,
-                    `CGST: Rs.${(s.totalGst / 2).toFixed(2)}`,
-                    `SGST: Rs.${(s.totalGst / 2).toFixed(2)}`,
-                    `GRAND TOTAL: Rs.${s.grandTotal.toFixed(2)}`,
-                    '================================================',
-                    'Thank you for shopping with us!',
-                  ]
-                    .filter(Boolean)
-                    .join('\n');
-                  const blob = new Blob([lines], { type: 'text/plain;charset=utf-8' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `${s.invoiceNo}_${shop.name.replace(/\s+/g, '_')}_receipt.txt`;
-                  document.body.appendChild(a);
-                  a.click();
-                  document.body.removeChild(a);
-                  URL.revokeObjectURL(url);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer"
+                onClick={() => handleDownloadPdfForSale(viewingSale.sale, viewingSale.items)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                Download Receipt
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>{c.downloadPdf}</span>
               </button>
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-[#111827] bg-white border border-[#D1D5DB] hover:bg-[#F4F6F8] rounded-lg cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                {t.print}
+                <span>{t.print}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewingSale(null)}
-                className="px-4 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
+                className="min-h-[44px] px-4 py-2 text-xs font-bold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
               >
                 {t.close}
               </button>
@@ -656,6 +909,70 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
           </div>
         </div>
       )}
+      <BarcodeScannerModal
+        open={scannerOpen}
+        language={language}
+        mode="single"
+        initialCameraResult={cameraResult}
+        onClose={closeCameraScanner}
+        onScanSingle={(raw) => {
+          void (async () => {
+            setError(null);
+            setMissingScan(null);
+            const qr = parseQrPayload(raw);
+            const code = normalizeCode(qr?.barcode || raw);
+            if (!code) return;
+            const lower = code.toLowerCase();
+
+            let matched =
+              products.find(
+                (p) =>
+                  (p.barcode && p.barcode.trim().toLowerCase() === lower) ||
+                  (p.sku && p.sku.trim().toLowerCase() === lower)
+              ) || null;
+
+            // Step A: confirm directly against Firestore products collection if missing in local state
+            if (!matched) {
+              matched = await findProductByBarcode(shopId, code);
+            }
+
+            if (matched) {
+              if (matched.quantity <= 0) {
+                setError(`${matched.name} ${s.saleOutOfStock}`);
+                return;
+              }
+              const existing = cart.find((c) => c.productId === matched.id);
+              if (existing && existing.quantity >= matched.quantity) {
+                setError(`${s.saleLimitReached} ${matched.name} (${matched.quantity} ${matched.unit})`);
+                return;
+              }
+              addToCart(matched);
+              onNotify(`${s.saleAddedToast} ${matched.name}`);
+              return;
+            }
+
+            // Step B: not in Firestore — try Open Food Facts (4s timeout) and offer one-tap Add Item
+            const shouldLookup = !qr?.name && isRetailBarcode(code);
+            setMissingScan({
+              barcode: code,
+              name: qr?.name,
+              loading: shouldLookup,
+            });
+            if (shouldLookup) {
+              const res = await lookupOpenFoodFacts(code);
+              setMissingScan((prev) => {
+                if (!prev || prev.barcode !== code) return prev;
+                return {
+                  ...prev,
+                  name: res.found ? res.name : undefined,
+                  imageUrl: res.found ? res.imageUrl : undefined,
+                  loading: false,
+                };
+              });
+            }
+          })();
+        }}
+      />
     </div>
   );
 };

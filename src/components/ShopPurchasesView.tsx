@@ -1,8 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { PackagePlus } from 'lucide-react';
+import { PackagePlus, ScanBarcode } from 'lucide-react';
 import { formatINR } from '../data/initialData';
 import { TRANSLATIONS } from '../i18n/translations';
-import { recordPurchaseAtomic } from '../lib/shopService';
+import { SCANNER_I18N } from '../i18n/scannerTranslations';
+import { sanitizeImageUrl } from '../lib/imageUtils';
+import {
+  CameraAccessResult,
+  requestCameraStream,
+  stopMediaStream,
+} from '../lib/barcodeLookup';
+import { createProductRecord, recordPurchaseAtomic } from '../lib/shopService';
 import {
   AppLanguage,
   NotificationDoc,
@@ -11,6 +18,7 @@ import {
   SupplierDoc,
 } from '../types/shop';
 import { ProductThumb } from './ProductThumb';
+import { BarcodeScannerModal, BulkScannedItem } from './BarcodeScannerModal';
 
 interface ShopPurchasesViewProps {
   shopId: string;
@@ -34,6 +42,7 @@ export const ShopPurchasesView: React.FC<ShopPurchasesViewProps> = ({
   onGoToInventory,
 }) => {
   const t = TRANSLATIONS[language];
+  const s = SCANNER_I18N[language];
   const [productId, setProductId] = useState(products[0]?.id ?? '');
   const [supplierName, setSupplierName] = useState('');
   const [quantity, setQuantity] = useState('');
@@ -42,6 +51,20 @@ export const ShopPurchasesView: React.FC<ShopPurchasesViewProps> = ({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [cameraResult, setCameraResult] = useState<CameraAccessResult | null>(null);
+
+  const openBulkScanner = async () => {
+    const res = await requestCameraStream();
+    setCameraResult(res);
+    setBulkOpen(true);
+  };
+
+  const closeBulkScanner = () => {
+    setBulkOpen(false);
+    stopMediaStream(cameraResult?.stream);
+    setCameraResult(null);
+  };
 
   const productMap = useMemo(() => {
     const map = new Map<string, ShopProductDoc>();
@@ -92,19 +115,103 @@ export const ShopPurchasesView: React.FC<ShopPurchasesViewProps> = ({
     }
   };
 
-  const totalSpend = purchases.reduce((s, p) => s + p.totalCost, 0);
+  const handleBulkSave = async (items: BulkScannedItem[]) => {
+    let totalUnits = 0;
+    for (const item of items) {
+      const qty = Math.max(1, Math.round(item.qty));
+      totalUnits += qty;
+      const parsedCost = Number(item.purchasePrice || 0);
+      const safeCost = Number.isFinite(parsedCost) && parsedCost >= 0 ? parsedCost : 0;
+
+      if (item.existingProduct) {
+        await recordPurchaseAtomic({
+          shopId,
+          product: item.existingProduct,
+          supplierName: item.existingProduct.supplierName,
+          quantity: qty,
+          unitCost: safeCost > 0 ? safeCost : item.existingProduct.purchasePrice,
+          expiryDate: item.existingProduct.expiryDate,
+          notes: 'Bulk scan stock-in',
+          existingNotifications: notifications,
+        });
+      } else {
+        const cleanName = item.name.trim() || item.barcode;
+        const cleanImg = sanitizeImageUrl(item.imageUrl);
+        const createdId = await createProductRecord(
+          shopId,
+          {
+            sku: `SCN-${item.barcode.slice(-6).toUpperCase()}`,
+            name: cleanName,
+            category: 'General',
+            unit: 'pcs',
+            barcode: item.barcode,
+            imageUrl: cleanImg,
+            purchasePrice: safeCost,
+            sellingPrice: safeCost,
+            gstRate: 0,
+            quantity: 0,
+            minStockLevel: 5,
+            supplierName: '',
+            expiryDate: '',
+          },
+          notifications,
+          'initial'
+        );
+        await recordPurchaseAtomic({
+          shopId,
+          product: {
+            id: createdId,
+            ownerId: shopId,
+            shopId,
+            sku: `SCN-${item.barcode.slice(-6).toUpperCase()}`,
+            name: cleanName,
+            category: 'General',
+            unit: 'pcs',
+            barcode: item.barcode,
+            imageUrl: cleanImg,
+            purchasePrice: safeCost,
+            sellingPrice: safeCost,
+            gstRate: 0,
+            quantity: 0,
+            minStockLevel: 5,
+            supplierName: '',
+            expiryDate: '',
+          },
+          supplierName: '',
+          quantity: qty,
+          unitCost: safeCost,
+          expiryDate: '',
+          notes: 'Bulk scan new item stock-in',
+          existingNotifications: notifications,
+        });
+      }
+    }
+    onNotify(s.bulkSavedToast(items.length, totalUnits));
+  };
+
+  const totalSpend = purchases.reduce((sSum, p) => sSum + p.totalCost, 0);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between border-b border-slate-200 dark:border-slate-800 pb-4 gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between border-b border-slate-200 dark:border-slate-800 pb-4 gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {t.purchasesTitle}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">{t.purchasesSub}</p>
         </div>
-        <div className="text-xs font-mono text-slate-500">
-          {t.totalCost}: <strong className="text-slate-900 dark:text-white">{formatINR(totalSpend)}</strong>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="text-xs font-mono text-slate-500">
+            {t.totalCost}: <strong className="text-slate-900 dark:text-white">{formatINR(totalSpend)}</strong>
+          </div>
+          <button
+            type="button"
+            onClick={() => void openBulkScanner()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            <ScanBarcode className="w-4 h-4" />
+            {s.bulkScanButton}
+          </button>
         </div>
       </div>
 
@@ -113,13 +220,23 @@ export const ShopPurchasesView: React.FC<ShopPurchasesViewProps> = ({
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
             {t.emptyInventoryTitle}
           </p>
-          <button
-            type="button"
-            onClick={onGoToInventory}
-            className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0E7490] rounded-lg cursor-pointer"
-          >
-            {t.addFirstProduct}
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={onGoToInventory}
+              className="px-5 py-2.5 text-xs font-semibold text-white bg-[#0E7490] rounded-lg cursor-pointer"
+            >
+              {t.addFirstProduct}
+            </button>
+            <button
+              type="button"
+              onClick={() => void openBulkScanner()}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-[#0F766E] bg-white border border-[#0F766E] hover:bg-[#F0FDFA] rounded-lg cursor-pointer"
+            >
+              <ScanBarcode className="w-4 h-4" />
+              {s.bulkScanButton}
+            </button>
+          </div>
         </div>
       ) : (
         <form
@@ -295,6 +412,16 @@ export const ShopPurchasesView: React.FC<ShopPurchasesViewProps> = ({
           </div>
         )}
       </section>
+
+      <BarcodeScannerModal
+        open={bulkOpen}
+        language={language}
+        mode="bulk"
+        initialCameraResult={cameraResult}
+        products={products}
+        onClose={closeBulkScanner}
+        onBulkSave={handleBulkSave}
+      />
     </div>
   );
 };

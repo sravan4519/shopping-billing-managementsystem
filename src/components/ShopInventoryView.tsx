@@ -1,7 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
   Download,
-  ImagePlus,
+  Loader2,
   Minus,
   Package,
   PackagePlus,
@@ -9,6 +13,7 @@ import {
   Plus,
   ScanBarcode,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -16,11 +21,17 @@ import {
 import { formatINR } from '../data/initialData';
 import { getShopTypeDef } from '../data/shopTypes';
 import { TRANSLATIONS } from '../i18n/translations';
-import { compressImageFile, isValidImageInput, sanitizeImageUrl } from '../lib/imageUtils';
+import {
+  compressImageFile,
+  compressLabelPhotoForScan,
+  isValidImageInput,
+  sanitizeImageUrl,
+} from '../lib/imageUtils';
 import {
   adjustProductStock,
   createProductRecord,
   deleteProductRecord,
+  findProductByBarcode,
   updateProductRecord,
 } from '../lib/shopService';
 import {
@@ -33,6 +44,26 @@ import {
 } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ProductThumb } from './ProductThumb';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { SCANNER_I18N } from '../i18n/scannerTranslations';
+import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import { exportInventoryCsvFile } from '../lib/commerceUtils';
+import {
+  CameraAccessResult,
+  isRetailBarcode,
+  lookupOpenFoodFacts,
+  LookupStatus,
+  normalizeCode,
+  parseQrPayload,
+  requestCameraStream,
+  stopMediaStream,
+} from '../lib/barcodeLookup';
+
+export interface ProductAddPrefill {
+  barcode?: string;
+  name?: string;
+  imageUrl?: string;
+}
 
 interface ShopInventoryViewProps {
   shopId: string;
@@ -44,6 +75,8 @@ interface ShopInventoryViewProps {
   notifications: NotificationDoc[];
   autoOpenAdd?: boolean;
   onAutoOpenConsumed?: () => void;
+  initialAddPrefill?: ProductAddPrefill | null;
+  onInitialPrefillConsumed?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -60,7 +93,42 @@ interface ProductFormState {
   quantity: string;
   minStockLevel: string;
   supplierName: string;
+  mfgDate: string;
   expiryDate: string;
+}
+
+interface ScanDetailsMeta {
+  source: string;
+  brand?: string;
+  categoryHint?: string;
+  netWeight?: string;
+  batchNumber?: string;
+  bestBeforeMonths?: number;
+}
+
+function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function matchShopCategory(hint: string | undefined | null, available: string[]): string | undefined {
+  const raw = (hint ?? '').trim().toLowerCase();
+  if (!raw || available.length === 0) return undefined;
+  const exact = available.find((c) => c.toLowerCase() === raw);
+  if (exact) return exact;
+  const partial = available.find(
+    (c) => c.toLowerCase().includes(raw) || raw.includes(c.toLowerCase())
+  );
+  if (partial) return partial;
+  const tokens = raw.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  for (const tok of tokens) {
+    const match = available.find((c) => c.toLowerCase().includes(tok));
+    if (match) return match;
+  }
+  return undefined;
 }
 
 export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
@@ -73,41 +141,33 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
   notifications,
   autoOpenAdd = false,
   onAutoOpenConsumed,
+  initialAddPrefill = null,
+  onInitialPrefillConsumed,
   onNotify,
 }) => {
   const t = TRANSLATIONS[language];
+  const s = SCANNER_I18N[language];
   const shopDef = getShopTypeDef(shop.shopType);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const labelFileInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const lastQueriedBarcodeRef = useRef<string>('');
+  const autoFilledBarcodeRef = useRef<string>('');
+  const labelScanAbortRef = useRef<AbortController | null>(null);
 
   const imgLabels =
     language === 'te'
       ? {
-          photoLabel: 'ఉత్పత్తి ఫోటో (ఐచ్ఛికం)',
-          uploadPhoto: 'ఫోటో అప్‌లోడ్',
-          uploading: 'ప్రాసెస్ అవుతోంది...',
-          removePhoto: 'తీసివేయి',
           pasteUrl: 'లేదా చిత్రం URL పేస్ట్ చేయండి (https://...)',
-          hint: 'ఫోన్ లేదా కంప్యూటర్ నుండి ఫోటో ఎంచుకోండి — ఆటోమేటిక్‌గా చిన్నదిగా సేవ్ అవుతుంది.',
           invalidUrl: 'దయచేసి సరైన https:// లేదా http:// చిత్రం URL ఇవ్వండి.',
         }
       : language === 'hi'
       ? {
-          photoLabel: 'उत्पाद फोटो (वैकल्पिक)',
-          uploadPhoto: 'फोटो अपलोड करें',
-          uploading: 'सेव हो रही है...',
-          removePhoto: 'हटाएं',
           pasteUrl: 'या इमेज URL पेस्ट करें (https://...)',
-          hint: 'फ़ोन या कंप्यूटर से फोटो चुनें — अपने आप छोटे साइज़ में सेव होगी।',
           invalidUrl: 'कृपया सही https:// या http:// इमेज URL दर्ज करें।',
         }
       : {
-          photoLabel: 'Item Photo (optional)',
-          uploadPhoto: 'Upload Photo',
-          uploading: 'Optimizing...',
-          removePhoto: 'Remove',
           pasteUrl: 'Or paste image URL (https://...)',
-          hint: 'Auto-resized to save quickly and keep your shop fast.',
           invalidUrl: 'Please enter a valid https:// or http:// image URL.',
         };
 
@@ -131,6 +191,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
     quantity: '',
     minStockLevel: String(shop.defaultLowStockThreshold || shopDef.defaultThreshold),
     supplierName: '',
+    mfgDate: '',
     expiryDate: '',
   });
 
@@ -142,21 +203,524 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
   const [form, setForm] = useState<ProductFormState>(() => emptyForm());
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [processingImage, setProcessingImage] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ShopProductDoc | null>(null);
   const [qtyEditProduct, setQtyEditProduct] = useState<ShopProductDoc | null>(null);
   const [qtyEditValue, setQtyEditValue] = useState('');
   const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [cameraResult, setCameraResult] = useState<CameraAccessResult | null>(null);
+  const [lookupState, setLookupState] = useState<'idle' | 'loading' | LookupStatus>('idle');
+  const [checkingStore, setCheckingStore] = useState(false);
+  const [foundName, setFoundName] = useState<string>('');
+  const [existingMatch, setExistingMatch] = useState<ShopProductDoc | null>(null);
+  const [quickAddDelta, setQuickAddDelta] = useState('1');
+  const [addingStockBusy, setAddingStockBusy] = useState(false);
+  const [scannedNewBarcode, setScannedNewBarcode] = useState(false);
+  const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
+  const [scanMeta, setScanMeta] = useState<ScanDetailsMeta | null>(null);
+  const [scanningLabel, setScanningLabel] = useState(false);
+  const [labelStatus, setLabelStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    skippedSummary?: string;
+    pendingOverwrite?: Partial<Pick<ProductFormState, 'name' | 'sellingPrice' | 'mfgDate' | 'expiryDate'>>;
+    pendingImageUrl?: string;
+  } | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    name?: boolean;
+    purchasePrice?: boolean;
+    sellingPrice?: boolean;
+    quantity?: boolean;
+    imageUrl?: boolean;
+  }>({});
+  const mfgIsAutoDefaultRef = useRef(false);
+  const formRef = useRef<ProductFormState>(form);
+  formRef.current = form;
+
+  const resetLabelScanState = () => {
+    if (labelScanAbortRef.current) {
+      labelScanAbortRef.current.abort();
+      labelScanAbortRef.current = null;
+    }
+    setScanningLabel(false);
+    setLabelStatus(null);
+  };
+
+  const processLabelFile = async (file: File, preCompressedThumb?: string) => {
+    if (labelScanAbortRef.current) {
+      labelScanAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    labelScanAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 24_000);
+
+    setScanningLabel(true);
+    setLabelStatus(null);
+
+    // Immediately compress a clean thumbnail so the item gets its photo even if OCR is partial
+    const thumbPromise = preCompressedThumb
+      ? Promise.resolve(preCompressedThumb)
+      : compressImageFile(file).catch(() => '');
+
+    try {
+      const [compressed, itemThumb] = await Promise.all([
+        compressLabelPhotoForScan(file),
+        thumbPromise,
+      ]);
+      if (controller.signal.aborted) return;
+
+      // Save captured photo as the item image right away if no image is set yet
+      let savedNewPhoto = false;
+      if (itemThumb && !formRef.current.imageUrl.trim()) {
+        setForm((f) => (f.imageUrl.trim() ? f : { ...f, imageUrl: itemThumb }));
+        savedNewPhoto = true;
+      }
+
+      const res = await fetch('/api/inventory/scan-label', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: compressed.base64Data,
+          mimeType: compressed.mimeType,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`Label scan HTTP ${res.status}`);
+      }
+
+      const data = (await res.json()) as {
+        mrp?: number | null;
+        mfgDate?: string | null;
+        expiryDate?: string | null;
+        bestBeforeMonths?: number | null;
+        productName?: string | null;
+        brand?: string | null;
+        category?: string | null;
+        netWeight?: string | null;
+        unit?: string | null;
+        barcode?: string | null;
+        batchNumber?: string | null;
+      };
+
+      const mrpVal =
+        typeof data.mrp === 'number' && Number.isFinite(data.mrp) && data.mrp > 0
+          ? String(data.mrp)
+          : null;
+      const mfgVal = typeof data.mfgDate === 'string' && data.mfgDate.trim() ? data.mfgDate.trim() : null;
+      const expVal =
+        typeof data.expiryDate === 'string' && data.expiryDate.trim() ? data.expiryDate.trim() : null;
+      const nameVal =
+        typeof data.productName === 'string' && data.productName.trim()
+          ? data.productName.trim()
+          : null;
+      const brandVal = typeof data.brand === 'string' && data.brand.trim() ? data.brand.trim() : null;
+      const catVal = typeof data.category === 'string' && data.category.trim() ? data.category.trim() : null;
+      const netWeightVal =
+        typeof data.netWeight === 'string' && data.netWeight.trim() ? data.netWeight.trim() : null;
+      const unitVal = typeof data.unit === 'string' && data.unit.trim() ? data.unit.trim() : null;
+      const barcodeVal =
+        typeof data.barcode === 'string' && data.barcode.trim() ? data.barcode.trim() : null;
+      const batchVal =
+        typeof data.batchNumber === 'string' && data.batchNumber.trim()
+          ? data.batchNumber.trim()
+          : null;
+      const bbMonths =
+        typeof data.bestBeforeMonths === 'number' && Number.isFinite(data.bestBeforeMonths)
+          ? data.bestBeforeMonths
+          : undefined;
+
+      if (!mrpVal && !mfgVal && !expVal && !nameVal && !brandVal && !barcodeVal && !batchVal) {
+        setLabelStatus({
+          type: 'error',
+          message: savedNewPhoto
+            ? `${s.labelReadError} (Photo saved to item.)`
+            : s.labelReadError,
+          pendingImageUrl: !savedNewPhoto && itemThumb ? itemThumb : undefined,
+        });
+        return;
+      }
+
+      // Compare against the latest live form state so we never overwrite manually typed fields
+      // (but DO allow real scanned Mfg Date to replace the auto-filled today default!)
+      const latest = formRef.current;
+      const nextPatch: Partial<ProductFormState> = {};
+      const pendingOverwrite: Partial<
+        Pick<ProductFormState, 'name' | 'sellingPrice' | 'mfgDate' | 'expiryDate'>
+      > = {};
+      const filledParts: string[] = [];
+      const skippedParts: string[] = [];
+
+      if (mrpVal) {
+        if (!latest.sellingPrice.trim()) {
+          nextPatch.sellingPrice = mrpVal;
+          filledParts.push(`${s.labelFieldMrp} ₹${mrpVal}`);
+        } else if (Number(latest.sellingPrice) !== Number(mrpVal)) {
+          pendingOverwrite.sellingPrice = mrpVal;
+          skippedParts.push(`${s.labelFieldMrp} ₹${mrpVal}`);
+        } else {
+          filledParts.push(`${s.labelFieldMrp} ₹${mrpVal}`);
+        }
+      }
+      if (mfgVal) {
+        if (!latest.mfgDate.trim() || mfgIsAutoDefaultRef.current) {
+          nextPatch.mfgDate = mfgVal;
+          mfgIsAutoDefaultRef.current = false;
+          filledParts.push(`${s.labelFieldMfg} ${mfgVal}`);
+        } else if (latest.mfgDate.trim() !== mfgVal) {
+          pendingOverwrite.mfgDate = mfgVal;
+          skippedParts.push(`${s.labelFieldMfg} ${mfgVal}`);
+        } else {
+          filledParts.push(`${s.labelFieldMfg} ${mfgVal}`);
+        }
+      }
+      if (expVal) {
+        if (!latest.expiryDate.trim()) {
+          nextPatch.expiryDate = expVal;
+          filledParts.push(`${s.labelFieldExpiry} ${expVal}`);
+        } else if (latest.expiryDate.trim() !== expVal) {
+          pendingOverwrite.expiryDate = expVal;
+          skippedParts.push(`${s.labelFieldExpiry} ${expVal}`);
+        } else {
+          filledParts.push(`${s.labelFieldExpiry} ${expVal}`);
+        }
+      }
+      if (nameVal) {
+        if (!latest.name.trim()) {
+          nextPatch.name = nameVal;
+          filledParts.push(`${s.labelFieldName} "${nameVal}"`);
+        } else if (latest.name.trim().toLowerCase() !== nameVal.toLowerCase()) {
+          pendingOverwrite.name = nameVal;
+          skippedParts.push(`${s.labelFieldName} "${nameVal}"`);
+        } else {
+          filledParts.push(`${s.labelFieldName} "${nameVal}"`);
+        }
+      }
+
+      // Populate More Details fields automatically when empty
+      if (brandVal && !latest.supplierName.trim()) {
+        nextPatch.supplierName = brandVal;
+        filledParts.push(brandVal);
+      }
+      if (barcodeVal && !latest.barcode.trim()) {
+        nextPatch.barcode = barcodeVal;
+        lastQueriedBarcodeRef.current = barcodeVal;
+      }
+      if (batchVal && !latest.sku.trim()) {
+        nextPatch.sku = batchVal.toUpperCase();
+      }
+      if (unitVal && (!latest.unit.trim() || latest.unit === shopDef.defaultUnit)) {
+        nextPatch.unit = unitVal;
+      }
+      const matchedCat = matchShopCategory(catVal, categoryNames);
+      if (matchedCat) {
+        nextPatch.category = matchedCat;
+      }
+      if (savedNewPhoto) {
+        filledParts.push('Photo saved');
+      }
+
+      if (brandVal || catVal || netWeightVal || batchVal || bbMonths) {
+        setScanMeta((prev) => ({
+          source: 'AI Label Scan',
+          brand: brandVal || prev?.brand,
+          categoryHint: catVal || prev?.categoryHint,
+          netWeight: netWeightVal || prev?.netWeight,
+          batchNumber: batchVal || prev?.batchNumber,
+          bestBeforeMonths: bbMonths ?? prev?.bestBeforeMonths,
+        }));
+      }
+
+      if (Object.keys(nextPatch).length > 0) {
+        setForm((f) => ({ ...f, ...nextPatch }));
+        setFieldErrors((fe) => ({
+          ...fe,
+          name: nextPatch.name ? false : fe.name,
+          sellingPrice: nextPatch.sellingPrice ? false : fe.sellingPrice,
+        }));
+      }
+
+      const hasPending = Object.keys(pendingOverwrite).length > 0;
+      const summaryParts = filledParts.length > 0 ? filledParts : skippedParts;
+      setLabelStatus({
+        type: 'success',
+        message: s.labelDetectedSummary(summaryParts.join(', ')),
+        skippedSummary: hasPending ? s.labelKeptExisting(skippedParts.join(', ')) : undefined,
+        pendingOverwrite: hasPending ? pendingOverwrite : undefined,
+        pendingImageUrl: !savedNewPhoto && itemThumb && itemThumb !== latest.imageUrl ? itemThumb : undefined,
+      });
+    } catch {
+      if (controller.signal.aborted && labelScanAbortRef.current !== controller) return;
+      setLabelStatus({ type: 'error', message: s.labelReadError });
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (labelScanAbortRef.current === controller) {
+        labelScanAbortRef.current = null;
+        setScanningLabel(false);
+      }
+    }
+  };
+
+  const handleLabelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processLabelFile(file);
+  };
+
+  const applyPendingLabelOverwrite = () => {
+    const patch = labelStatus?.pendingOverwrite;
+    if (!patch) return;
+    if (patch.mfgDate) {
+      mfgIsAutoDefaultRef.current = false;
+    }
+    setForm((f) => ({ ...f, ...patch }));
+    setFieldErrors((fe) => ({
+      ...fe,
+      name: patch.name ? false : fe.name,
+      sellingPrice: patch.sellingPrice ? false : fe.sellingPrice,
+    }));
+    setLabelStatus((prev) =>
+      prev
+        ? {
+            type: 'success',
+            message: prev.message,
+            pendingImageUrl: prev.pendingImageUrl,
+          }
+        : null
+    );
+  };
+
+  const openCameraScanner = async () => {
+    setScanMessage(null);
+    const res = await requestCameraStream();
+    setCameraResult(res);
+    setScannerOpen(true);
+  };
+
+  const closeCameraScanner = () => {
+    setScannerOpen(false);
+    stopMediaStream(cameraResult?.stream);
+    setCameraResult(null);
+  };
+
+  const runBarcodeLookup = async (
+    rawCode: string,
+    opts?: { force?: boolean; focusNameOnMiss?: boolean; isScan?: boolean; imageDataUrl?: string }
+  ) => {
+    const qr = parseQrPayload(rawCode);
+    const fallbackCode = normalizeCode(rawCode);
+    const lookupBarcode = qr?.barcode || fallbackCode;
+    if (!lookupBarcode) return;
+    const lower = lookupBarcode.toLowerCase();
+
+    if (!opts?.force && lastQueriedBarcodeRef.current === lookupBarcode) {
+      return;
+    }
+
+    const barcodeChanged =
+      Boolean(autoFilledBarcodeRef.current) && autoFilledBarcodeRef.current !== lookupBarcode;
+    lastQueriedBarcodeRef.current = lookupBarcode;
+
+    setExistingMatch(null);
+    setScannedNewBarcode(false);
+    setQuickAddDelta('1');
+    setScanMessage(null);
+    setFoundName('');
+    setFormError(null);
+
+    // Step A — Check our Firestore products collection first (instant live cache + direct query)
+    let matched =
+      products.find(
+        (p) =>
+          p.id !== editingProduct?.id &&
+          ((p.barcode && p.barcode.trim().toLowerCase() === lower) ||
+            (p.sku && p.sku.trim().toLowerCase() === lower))
+      ) || null;
+
+    if (!matched) {
+      setCheckingStore(true);
+      try {
+        const dbMatch = await findProductByBarcode(shopId, lookupBarcode);
+        if (lastQueriedBarcodeRef.current !== lookupBarcode) return;
+        if (dbMatch && dbMatch.id !== editingProduct?.id) {
+          matched = dbMatch;
+        }
+      } finally {
+        if (lastQueriedBarcodeRef.current === lookupBarcode) {
+          setCheckingStore(false);
+        }
+      }
+    }
+
+    if (matched) {
+      setCheckingStore(false);
+      setLookupState('idle');
+      setScannedNewBarcode(false);
+      setExistingMatch(matched);
+      setForm((f) => ({ ...f, barcode: matched.barcode || lookupBarcode }));
+      return;
+    }
+
+    // Step B — Not in Firestore (new item): populate ALL parsed QR fields immediately
+    const defaultMfgDate = todayIsoDate();
+    const matchedQrCat = matchShopCategory(qr?.category, categoryNames);
+    const capturedPhoto = opts?.imageDataUrl || '';
+    const hasRealQrMfg = Boolean(qr?.mfgDate);
+
+    if (hasRealQrMfg) {
+      mfgIsAutoDefaultRef.current = false;
+    } else if (!formRef.current.mfgDate.trim()) {
+      mfgIsAutoDefaultRef.current = true;
+    }
+
+    setScannedNewBarcode(true);
+    setForm((f) => ({
+      ...f,
+      barcode: lookupBarcode,
+      name: qr?.name ? qr.name : barcodeChanged || opts?.isScan ? '' : f.name,
+      // Prefer QR image or newly captured photo; never wipe a photo when user just took one!
+      imageUrl: qr?.imageUrl || capturedPhoto || (barcodeChanged ? '' : f.imageUrl),
+      sku: qr?.sku || qr?.batchNumber?.toUpperCase() || f.sku,
+      unit: qr?.unit || f.unit,
+      category: matchedQrCat || f.category,
+      supplierName: qr?.supplierName || qr?.brand || f.supplierName,
+      sellingPrice: qr?.price !== undefined ? String(qr.price) : f.sellingPrice,
+      purchasePrice: qr?.purchasePrice !== undefined ? String(qr.purchasePrice) : f.purchasePrice,
+      quantity: qr?.quantity !== undefined ? String(qr.quantity) : f.quantity,
+      gstRate: qr?.gstRate !== undefined ? qr.gstRate : f.gstRate,
+      mfgDate: qr?.mfgDate || f.mfgDate || defaultMfgDate,
+      expiryDate: qr?.expiryDate || f.expiryDate,
+    }));
+
+    if (qr) {
+      setScanMeta({
+        source: 'QR Code',
+        brand: qr.brand || qr.supplierName,
+        categoryHint: qr.category,
+        netWeight: qr.netWeight,
+        batchNumber: qr.batchNumber,
+      });
+    }
+
+    if (qr?.name) {
+      autoFilledBarcodeRef.current = lookupBarcode;
+      setFoundName(qr.name);
+      setLookupState('found');
+      setFieldErrors((fe) => ({ ...fe, name: false }));
+      // If QR already gave everything AND an image (or captured photo), we're done!
+      if (qr.imageUrl || capturedPhoto || !isRetailBarcode(lookupBarcode)) {
+        return;
+      }
+    }
+
+    // Query Open Food Facts (4s timeout) to auto-fill Product Name, Photo, Brand, Category, Net Weight & Expiry
+    if (isRetailBarcode(lookupBarcode)) {
+      if (!qr?.name) setLookupState('loading');
+      const res = await lookupOpenFoodFacts(lookupBarcode);
+      // Ignore stale response if user already changed the barcode field
+      if (lastQueriedBarcodeRef.current !== lookupBarcode) return;
+      if (res.status === 'found') {
+        autoFilledBarcodeRef.current = lookupBarcode;
+        const matchedOffCat = matchShopCategory(res.category, categoryNames);
+        if (!qr?.name) {
+          setFoundName(res.name || lookupBarcode);
+          setLookupState('found');
+          setFieldErrors((fe) => ({ ...fe, name: false }));
+        }
+        setScanMeta((prev) => ({
+          source: qr ? 'QR Code + Open Food Facts' : 'Open Food Facts',
+          brand: prev?.brand || res.brand,
+          categoryHint: prev?.categoryHint || res.category,
+          netWeight: prev?.netWeight || res.netWeight,
+          batchNumber: prev?.batchNumber,
+        }));
+        setForm((f) => ({
+          ...f,
+          barcode: lookupBarcode,
+          name: qr?.name || f.name || res.name || '',
+          imageUrl: res.imageUrl || qr?.imageUrl || capturedPhoto || f.imageUrl,
+          supplierName: f.supplierName || res.brand || '',
+          category: matchedOffCat && !matchedQrCat ? matchedOffCat : f.category,
+          unit: qr?.unit || (res.unit && (!f.unit || f.unit === shopDef.defaultUnit) ? res.unit : f.unit),
+          expiryDate: f.expiryDate || res.expiryDate || '',
+          mfgDate: f.mfgDate || defaultMfgDate,
+        }));
+      } else if (!qr?.name) {
+        setLookupState(res.status);
+        if (opts?.focusNameOnMiss) {
+          nameInputRef.current?.focus();
+        }
+      }
+    } else if (!qr?.name) {
+      setLookupState('not_found');
+      if (opts?.focusNameOnMiss) {
+        nameInputRef.current?.focus();
+      }
+    }
+  };
 
   React.useEffect(() => {
-    if (autoOpenAdd) {
+    if (autoOpenAdd || initialAddPrefill) {
       setEditingProduct(null);
-      setForm(emptyForm());
+      const base = emptyForm();
+      if (initialAddPrefill) {
+        base.barcode = initialAddPrefill.barcode || '';
+        base.name = initialAddPrefill.name || '';
+        base.imageUrl = initialAddPrefill.imageUrl || '';
+        base.mfgDate = todayIsoDate();
+        lastQueriedBarcodeRef.current = base.barcode;
+        autoFilledBarcodeRef.current = base.name ? base.barcode : '';
+        setFoundName(base.name || '');
+        setLookupState(initialAddPrefill.name ? 'found' : 'idle');
+        setScannedNewBarcode(Boolean(base.barcode));
+        onInitialPrefillConsumed?.();
+      } else {
+        lastQueriedBarcodeRef.current = '';
+        autoFilledBarcodeRef.current = '';
+        setFoundName('');
+        setLookupState('idle');
+        setScannedNewBarcode(false);
+      }
+      setCheckingStore(false);
+      setFieldErrors({});
+      setExistingMatch(null);
+      setQuickAddDelta('1');
+      setMoreDetailsOpen(false);
+      setScanMeta(null);
+      mfgIsAutoDefaultRef.current = Boolean(initialAddPrefill);
+      setFormError(null);
+      resetLabelScanState();
+      setForm(base);
       setModalOpen(true);
-      onAutoOpenConsumed?.();
+      if (autoOpenAdd) onAutoOpenConsumed?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoOpenAdd]);
+  }, [autoOpenAdd, initialAddPrefill]);
+
+  React.useEffect(() => {
+    const anyModalOpen = modalOpen || Boolean(qtyEditProduct);
+    document.body.style.overflow = anyModalOpen ? 'hidden' : '';
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [modalOpen, qtyEditProduct]);
+
+  // Auto-fetch after a brief pause when a valid 8–13 digit barcode is typed
+  React.useEffect(() => {
+    if (!modalOpen) return;
+    const trimmed = form.barcode.trim();
+    if (!isRetailBarcode(trimmed)) return;
+    if (editingProduct && editingProduct.barcode.trim() === trimmed) return;
+    if (lastQueriedBarcodeRef.current === trimmed) return;
+
+    const timer = window.setTimeout(() => {
+      void runBarcodeLookup(trimmed);
+    }, 650);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalOpen, form.barcode, editingProduct]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -178,11 +742,39 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
     setEditingProduct(null);
     setForm(emptyForm(selectedCategory !== 'ALL' ? selectedCategory : undefined));
     setFormError(null);
+    setFieldErrors({});
+    setScanMessage(null);
+    setFoundName('');
+    lastQueriedBarcodeRef.current = '';
+    autoFilledBarcodeRef.current = '';
+    mfgIsAutoDefaultRef.current = false;
+    setLookupState('idle');
+    setCheckingStore(false);
+    setScannedNewBarcode(false);
+    setExistingMatch(null);
+    setQuickAddDelta('1');
+    setMoreDetailsOpen(false);
+    setScanMeta(null);
+    resetLabelScanState();
     setModalOpen(true);
   };
 
   const openEditModal = (product: ShopProductDoc) => {
     setEditingProduct(product);
+    lastQueriedBarcodeRef.current = product.barcode || '';
+    autoFilledBarcodeRef.current = '';
+    mfgIsAutoDefaultRef.current = false;
+    setFoundName('');
+    setLookupState('idle');
+    setCheckingStore(false);
+    setScannedNewBarcode(false);
+    setExistingMatch(null);
+    setQuickAddDelta('1');
+    setScanMessage(null);
+    setFieldErrors({});
+    setMoreDetailsOpen(false);
+    setScanMeta(null);
+    resetLabelScanState();
     setForm({
       sku: product.sku,
       name: product.name,
@@ -196,34 +788,90 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       quantity: String(product.quantity),
       minStockLevel: String(product.minStockLevel),
       supplierName: product.supplierName,
+      mfgDate: product.mfgDate || '',
       expiryDate: product.expiryDate,
     });
     setFormError(null);
     setModalOpen(true);
   };
 
+  const handleQuickAddStock = async () => {
+    if (!existingMatch || addingStockBusy) return;
+    const delta = Number(quickAddDelta);
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    setAddingStockBusy(true);
+    try {
+      const target = existingMatch;
+      const nextQty = Number((target.quantity + delta).toFixed(2));
+      await adjustProductStock(
+        shopId,
+        target,
+        delta,
+        'delta',
+        'Quick restock from barcode scan (+)',
+        notifications
+      );
+      setExistingMatch({ ...target, quantity: nextQty });
+      onNotify(s.stockAddedToast(target.name, delta, nextQty));
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to add stock.');
+    } finally {
+      setAddingStockBusy(false);
+    }
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!form.name.trim()) {
-      setFormError('Product name is required.');
-      return;
-    }
-    const purchasePrice = Number(form.purchasePrice || 0);
-    const sellingPrice = Number(form.sellingPrice || 0);
-    const quantity = Number(form.quantity || 0);
-    const minStockLevel = Number(form.minStockLevel || 0);
 
-    if (Number.isNaN(purchasePrice) || purchasePrice < 0 || Number.isNaN(sellingPrice) || sellingPrice < 0) {
-      setFormError('Prices must be valid non-negative numbers.');
-      return;
+    const nextFieldErrors: typeof fieldErrors = {};
+    const missingLabels: string[] = [];
+
+    if (!form.name.trim()) {
+      nextFieldErrors.name = true;
+      missingLabels.push(t.productName);
     }
-    if (Number.isNaN(quantity) || quantity < 0 || Number.isNaN(minStockLevel) || minStockLevel < 0) {
-      setFormError('Quantities must be valid non-negative numbers.');
-      return;
+
+    const rawPurchase = form.purchasePrice.trim();
+    const purchasePrice = rawPurchase === '' ? NaN : Number(rawPurchase);
+    if (rawPurchase === '' || Number.isNaN(purchasePrice) || purchasePrice < 0) {
+      nextFieldErrors.purchasePrice = true;
+      missingLabels.push(t.purchasePrice);
     }
+
+    const rawSelling = form.sellingPrice.trim();
+    const sellingPrice = rawSelling === '' ? NaN : Number(rawSelling);
+    if (rawSelling === '' || Number.isNaN(sellingPrice) || sellingPrice < 0) {
+      nextFieldErrors.sellingPrice = true;
+      missingLabels.push(t.sellingPrice);
+    }
+
+    const rawQty = form.quantity.trim();
+    const quantity = rawQty === '' ? NaN : Number(rawQty);
+    if (rawQty === '' || Number.isNaN(quantity) || quantity < 0) {
+      nextFieldErrors.quantity = true;
+      missingLabels.push(t.availableQty);
+    }
+
     if (form.imageUrl.trim() && !isValidImageInput(form.imageUrl)) {
+      nextFieldErrors.imageUrl = true;
+    }
+
+    setFieldErrors(nextFieldErrors);
+
+    if (missingLabels.length > 0) {
+      setFormError(`Please enter valid values for: ${missingLabels.join(', ')}.`);
+      return;
+    }
+    if (nextFieldErrors.imageUrl) {
+      setMoreDetailsOpen(true);
       setFormError(imgLabels.invalidUrl);
+      return;
+    }
+
+    const minStockLevel = Number(form.minStockLevel || 0);
+    if (Number.isNaN(minStockLevel) || minStockLevel < 0) {
+      setFormError('Minimum stock level must be a valid non-negative number.');
       return;
     }
 
@@ -242,6 +890,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
         quantity,
         minStockLevel,
         supplierName: form.supplierName.trim(),
+        mfgDate: form.mfgDate.trim(),
         expiryDate: form.expiryDate.trim(),
       };
 
@@ -250,7 +899,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
         onNotify(`Updated ${payload.name}.`);
       } else {
         await createProductRecord(shopId, payload, notifications, 'initial');
-        onNotify(`Added ${payload.name} to inventory.`);
+        onNotify(`${s.itemAddedToast} (${payload.name})`);
       }
       setModalOpen(false);
     } catch (err) {
@@ -302,58 +951,19 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
     }
   };
 
-  const handleBarcodeLookup = async () => {
-    setScanMessage(null);
-    if ('BarcodeDetector' in window) {
-      setScanMessage('Camera BarcodeDetector is available on this device. You can also scan directly into the barcode box with a USB scanner.');
-    } else {
-      setScanMessage('Tip: Connect a USB barcode scanner and scan directly into the Barcode field, or type the code manually.');
+  const handleManualFetchDetails = () => {
+    const code = form.barcode.trim();
+    if (!code) {
+      setScanMessage('Enter a barcode number first, or tap Scan Barcode / QR.');
+      return;
     }
-  };
-
-  const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setFormError(null);
-    setProcessingImage(true);
-    try {
-      const compressed = await compressImageFile(file);
-      setForm((f) => ({ ...f, imageUrl: compressed }));
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to process image.');
-    } finally {
-      setProcessingImage(false);
-      e.target.value = '';
-    }
+    void runBarcodeLookup(code, { force: true, focusNameOnMiss: true });
   };
 
   const handleExportCsv = () => {
-    const header = 'sku,name,category,unit,barcode,purchasePrice,sellingPrice,gstRate,quantity,minStockLevel,supplierName,expiryDate';
-    const rows = products.map((p) =>
-      [
-        `"${p.sku.replace(/"/g, '""')}"`,
-        `"${p.name.replace(/"/g, '""')}"`,
-        `"${p.category.replace(/"/g, '""')}"`,
-        `"${p.unit.replace(/"/g, '""')}"`,
-        `"${p.barcode.replace(/"/g, '""')}"`,
-        p.purchasePrice,
-        p.sellingPrice,
-        p.gstRate,
-        p.quantity,
-        p.minStockLevel,
-        `"${p.supplierName.replace(/"/g, '""')}"`,
-        p.expiryDate,
-      ].join(',')
-    );
-    const csv = [header, ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${shop.name.replace(/\s+/g, '_').toLowerCase()}_inventory.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify('Inventory exported to CSV.');
+    const c = COMMERCE_I18N[language];
+    const ok = exportInventoryCsvFile(products, language);
+    onNotify(ok ? c.exportSuccessInventory : c.exportEmptyInventory);
   };
 
   const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -667,114 +1277,380 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       {/* Add / Edit Product Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 ds-modal-backdrop flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-black/40 ds-modal-backdrop"
           role="dialog"
           aria-modal="true"
         >
           <form
+            noValidate
             onSubmit={handleSaveProduct}
-            className="ds-modal-panel bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl"
+            className="ds-modal-panel-3d w-full h-full sm:h-auto sm:max-w-lg sm:max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 sm:rounded-xl overflow-hidden shadow-xl"
           >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            {/* Pinned Header */}
+            <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center justify-between gap-3">
+              <h2 className="text-lg font-bold text-[#111827] dark:text-white truncate">
                 {editingProduct ? `${t.edit}: ${editingProduct.name}` : t.addProduct}
               </h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label={t.cancel}
+                onClick={() => {
+                  resetLabelScanState();
+                  setModalOpen(false);
+                }}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 dark:hover:text-white cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-6 h-6" />
               </button>
             </div>
 
-            <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Product Name + Live Photo Preview / Upload side-by-side */}
-              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-12 gap-4 items-start">
-                <div className="sm:col-span-7">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t.productName} *
-                  </label>
-                  <div className="flex items-center gap-2.5">
-                    <ProductThumb name={form.name || 'P'} src={form.imageUrl} size="lg" />
-                    <input
-                      type="text"
-                      required
-                      value={form.name}
-                      onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                      placeholder={t.productName}
-                      className="flex-1 min-w-0 px-3 py-2.5 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#0E7490]"
-                    />
-                  </div>
-                </div>
+            {/* Scrollable Form Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain ds-touch-scroll p-4 space-y-4">
+              {/* Two clear primary action buttons at the top */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => void openCameraScanner()}
+                  className="w-full min-h-[48px] px-4 py-3 inline-flex items-center justify-center gap-2.5 text-base font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] active:bg-[#134E4A] rounded-xl cursor-pointer transition-colors"
+                >
+                  <ScanBarcode className="w-5 h-5 shrink-0" />
+                  <span>{s.scanButton}</span>
+                </button>
 
-                <div className="sm:col-span-5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {imgLabels.photoLabel}
-                  </label>
-                  <input
-                    ref={imageFileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageFileChange}
-                    className="hidden"
-                  />
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={processingImage}
-                      onClick={() => imageFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      {processingImage ? imgLabels.uploading : imgLabels.uploadPhoto}
-                    </button>
+                <input
+                  ref={labelFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleLabelFileChange}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={scanningLabel}
+                  onClick={() => labelFileInputRef.current?.click()}
+                  className="w-full min-h-[48px] px-4 py-3 inline-flex items-center justify-center gap-2.5 text-base font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] active:bg-[#99F6E4]/60 border border-[#0F766E]/40 rounded-xl cursor-pointer disabled:opacity-60 transition-colors"
+                >
+                  {scanningLabel ? (
+                    <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  ) : (
+                    <span className="inline-flex items-center gap-1 shrink-0">
+                      <Camera className="w-4 h-4" />
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                  <span>{scanningLabel ? s.scanningLabel : s.scanLabelBtn}</span>
+                </button>
+
+                {labelStatus && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs ${
+                      labelStatus.type === 'success'
+                        ? 'bg-[#F0FDFA] border-[#99F6E4] text-[#111827]'
+                        : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                    }`}
+                  >
+                    <p className="inline-flex items-start gap-1.5 font-medium leading-snug">
+                      {labelStatus.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-[#0F766E]" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-[#DC2626]" />
+                      )}
+                      <span>{labelStatus.message}</span>
+                    </p>
+                    {(labelStatus.skippedSummary && labelStatus.pendingOverwrite) ||
+                    labelStatus.pendingImageUrl ? (
+                      <div className="mt-2 pt-2 border-t border-[#CCFBF1] flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#374151]">
+                          {labelStatus.skippedSummary || 'Captured photo is ready to attach.'}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {labelStatus.pendingOverwrite && (
+                            <button
+                              type="button"
+                              onClick={applyPendingLabelOverwrite}
+                              className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md cursor-pointer whitespace-nowrap"
+                            >
+                              {s.labelApplyOverwrite}
+                            </button>
+                          )}
+                          {labelStatus.pendingImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = labelStatus.pendingImageUrl;
+                                if (!url) return;
+                                setForm((f) => ({ ...f, imageUrl: url }));
+                                setLabelStatus((prev) =>
+                                  prev ? { ...prev, pendingImageUrl: undefined } : null
+                                );
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-white border border-[#0F766E] hover:bg-[#F0FDFA] rounded-md cursor-pointer whitespace-nowrap"
+                            >
+                              Use photo
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLabelStatus((prev) =>
+                                prev ? { type: prev.type, message: prev.message } : null
+                              )
+                            }
+                            className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-[#4B5563] hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            {s.labelKeepMine}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              {/* Product Name * */}
+              <div className="space-y-1.5">
+                <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200">
+                  {t.productName} *
+                </label>
+                <div className="flex items-center gap-2.5">
+                  <div className="relative shrink-0">
+                    <ProductThumb name={form.name || 'P'} src={form.imageUrl} size="lg" />
                     {form.imageUrl && (
                       <button
                         type="button"
+                        aria-label="Clear image"
                         onClick={() => setForm((f) => ({ ...f, imageUrl: '' }))}
-                        className="px-2.5 py-2 text-xs font-medium text-[#DC2626] hover:bg-red-50 border border-[#FCA5A5] rounded-lg cursor-pointer whitespace-nowrap"
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-white border border-slate-300 text-slate-600 hover:text-[#DC2626] hover:border-[#DC2626] flex items-center justify-center shadow-xs cursor-pointer"
                       >
-                        {imgLabels.removePhoto}
+                        <X className="w-3 h-3" />
                       </button>
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500">{imgLabels.hint}</p>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.category}
-                </label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#0E7490]"
-                >
-                  {categoryNames.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t.sku}
-                  </label>
                   <input
+                    ref={nameInputRef}
                     type="text"
-                    value={form.sku}
-                    onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
-                    placeholder="Auto"
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    value={form.name}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, name: e.target.value }));
+                      if (fieldErrors.name) setFieldErrors((fe) => ({ ...fe, name: false }));
+                    }}
+                    placeholder={t.productName}
+                    className={`flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 text-base rounded-lg focus:outline-none border ${
+                      fieldErrors.name
+                        ? 'bg-red-50 border-[#DC2626] text-[#111827] focus:border-[#DC2626]'
+                        : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                    }`}
                   />
                 </div>
+                {fieldErrors.name && (
+                  <p className="text-xs font-medium text-[#DC2626]">
+                    {t.productName} is required.
+                  </p>
+                )}
+              </div>
+
+              {/* Step A — Existing Firestore Match Card (Price, Qty & Dates + one-tap Add Stock / Edit) */}
+              {existingMatch && (
+                <div className="p-3.5 rounded-xl bg-[#F0FDFA] border border-[#0F766E]/40 space-y-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <ProductThumb name={existingMatch.name} src={existingMatch.imageUrl} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <div className="inline-flex items-center gap-1 text-xs font-bold text-[#0F766E]">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{s.alreadyExistsTitle}</span>
+                      </div>
+                      <div className="text-base font-bold text-[#111827] truncate mt-0.5">
+                        {existingMatch.name}
+                      </div>
+                      <div className="text-xs font-mono text-[#4B5563]">
+                        {existingMatch.barcode || existingMatch.sku}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="p-2 rounded-lg bg-white border border-[#CCFBF1]">
+                      <div className="text-[#6B7280]">{s.sellingLabelShort}</div>
+                      <div className="font-mono font-bold text-[#111827] text-sm tabular-nums">
+                        {formatINR(existingMatch.sellingPrice)}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#CCFBF1]">
+                      <div className="text-[#6B7280]">{s.purchaseLabelShort}</div>
+                      <div className="font-mono font-semibold text-[#111827] text-sm tabular-nums">
+                        {formatINR(existingMatch.purchasePrice)}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#CCFBF1]">
+                      <div className="text-[#6B7280]">{s.qtyLabelShort}</div>
+                      <div className="font-mono font-bold text-[#0F766E] text-sm tabular-nums">
+                        {existingMatch.quantity} {existingMatch.unit}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#CCFBF1]">
+                      <div className="text-[#6B7280]">{s.mfgLabelShort}</div>
+                      <div className="font-mono font-semibold text-[#111827] tabular-nums">
+                        {existingMatch.mfgDate || '—'}
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-lg bg-white border border-[#CCFBF1] col-span-1 sm:col-span-2">
+                      <div className="text-[#6B7280]">{s.expiryLabelShort}</div>
+                      <div className="font-mono font-semibold text-[#111827] tabular-nums">
+                        {existingMatch.expiryDate || '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex items-center gap-2 flex-1">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="1"
+                        step="any"
+                        aria-label="Add stock quantity"
+                        value={quickAddDelta}
+                        onChange={(e) => setQuickAddDelta(e.target.value)}
+                        className="w-20 min-h-[44px] px-2.5 py-2 text-base font-mono text-center bg-white border border-[#99F6E4] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                      />
+                      <button
+                        type="button"
+                        disabled={addingStockBusy}
+                        onClick={() => void handleQuickAddStock()}
+                        className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {addingStockBusy ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Plus className="w-4 h-4" />
+                        )}
+                        <span>{s.addStockPlusBtn}</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = existingMatch;
+                          setExistingMatch(null);
+                          openEditModal(target);
+                        }}
+                        className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 text-sm font-semibold text-[#0F766E] bg-white border border-[#0F766E] hover:bg-[#CCFBF1] rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        {t.edit}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExistingMatch(null)}
+                        className="min-h-[44px] px-3 py-2 text-xs font-medium text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                      >
+                        {s.dismiss}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Step B — New scanned barcode notice + Quick highlight cue */}
+              {scannedNewBarcode && !existingMatch && !editingProduct && (
+                <div className="p-3 rounded-xl bg-[#F0FDFA] border border-[#99F6E4] flex flex-col gap-1 text-xs text-[#115E59]">
+                  <div className="font-semibold leading-snug">{s.newBarcodeReadyHint}</div>
+                  <div className="text-[11px] text-[#374151]">{s.addedDateAutoNote}</div>
+                </div>
+              )}
+
+              {/* 4. Selling Price (₹) * and Purchase Price (₹) * */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
+                    {t.sellingPrice} *
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    value={form.sellingPrice}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, sellingPrice: e.target.value }));
+                      if (fieldErrors.sellingPrice) setFieldErrors((fe) => ({ ...fe, sellingPrice: false }));
+                    }}
+                    placeholder="0.00"
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono rounded-lg border focus:outline-none ${
+                      fieldErrors.sellingPrice
+                        ? 'bg-red-50 border-[#DC2626] text-[#111827] focus:border-[#DC2626]'
+                        : scannedNewBarcode
+                        ? 'bg-[#F0FDFA]/50 border-[#0F766E]/60 text-[#111827] focus:bg-white focus:border-[#0F766E]'
+                        : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                    }`}
+                  />
+                  {fieldErrors.sellingPrice && (
+                    <p className="mt-1 text-xs font-medium text-[#DC2626]">Required</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
+                    {t.purchasePrice} *
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    value={form.purchasePrice}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, purchasePrice: e.target.value }));
+                      if (fieldErrors.purchasePrice) setFieldErrors((fe) => ({ ...fe, purchasePrice: false }));
+                    }}
+                    placeholder="0.00"
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono rounded-lg border focus:outline-none ${
+                      fieldErrors.purchasePrice
+                        ? 'bg-red-50 border-[#DC2626] text-[#111827] focus:border-[#DC2626]'
+                        : scannedNewBarcode
+                        ? 'bg-[#F0FDFA]/50 border-[#0F766E]/60 text-[#111827] focus:bg-white focus:border-[#0F766E]'
+                        : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                    }`}
+                  />
+                  {fieldErrors.purchasePrice && (
+                    <p className="mt-1 text-xs font-medium text-[#DC2626]">Required</p>
+                  )}
+                </div>
+              </div>
+
+              {/* 5. Available Qty * and Unit */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
+                    {t.availableQty} *
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    value={form.quantity}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, quantity: e.target.value }));
+                      if (fieldErrors.quantity) setFieldErrors((fe) => ({ ...fe, quantity: false }));
+                    }}
+                    placeholder="0"
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono rounded-lg border focus:outline-none ${
+                      fieldErrors.quantity
+                        ? 'bg-red-50 border-[#DC2626] text-[#111827] focus:border-[#DC2626]'
+                        : scannedNewBarcode
+                        ? 'bg-[#F0FDFA]/50 border-[#0F766E]/60 text-[#111827] focus:bg-white focus:border-[#0F766E]'
+                        : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                    }`}
+                  />
+                  {fieldErrors.quantity && (
+                    <p className="mt-1 text-xs font-medium text-[#DC2626]">Required</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
                     {t.unit}
                   </label>
                   <input
@@ -782,176 +1658,338 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
                     value={form.unit}
                     onChange={(e) => setForm((f) => ({ ...f, unit: e.target.value }))}
                     placeholder="kg / pcs / L"
-                    className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-base bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.purchasePrice}
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  required
-                  value={form.purchasePrice}
-                  onChange={(e) => setForm((f) => ({ ...f, purchasePrice: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              {/* 6. Mfg Date & Expiry Date — always visible & highlighted after a barcode scan */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t.sellingPrice}
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
+                    {s.mfgDateOptional}
                   </label>
                   <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={form.sellingPrice}
-                    onChange={(e) => setForm((f) => ({ ...f, sellingPrice: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    type="date"
+                    value={form.mfgDate}
+                    onChange={(e) => setForm((f) => ({ ...f, mfgDate: e.target.value }))}
+                    className="w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t.gstRate}
+                  <label className="block text-sm font-semibold text-[#111827] dark:text-slate-200 mb-1.5">
+                    {t.expiryOptional}
                   </label>
-                  <select
-                    value={form.gstRate}
-                    onChange={(e) => setForm((f) => ({ ...f, gstRate: Number(e.target.value) as 0 | 5 | 12 | 18 }))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                  >
-                    <option value={0}>0%</option>
-                    <option value={5}>5%</option>
-                    <option value={12}>12%</option>
-                    <option value={18}>18%</option>
-                  </select>
+                  <input
+                    type="date"
+                    value={form.expiryDate}
+                    onChange={(e) => setForm((f) => ({ ...f, expiryDate: e.target.value }))}
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono rounded-lg border focus:outline-none ${
+                      scannedNewBarcode
+                        ? 'bg-[#F0FDFA]/50 border-[#0F766E]/60 text-[#111827] focus:bg-white focus:border-[#0F766E]'
+                        : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                    }`}
+                  />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.availableQty}
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  required
-                  value={form.quantity}
-                  onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-              </div>
+              {/* One-tap Quick Add & Save to Store button after scanning a new barcode */}
+              {scannedNewBarcode && !existingMatch && !editingProduct && (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="w-full min-h-[48px] px-4 py-3 inline-flex items-center justify-center gap-2 text-base font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-xl cursor-pointer disabled:opacity-60 shadow-sm"
+                >
+                  {saving ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-5 h-5" />
+                  )}
+                  <span>{saving ? s.quickSavingBtn : s.quickAddSaveBtn}</span>
+                </button>
+              )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.minStockLevel}
+              {/* Fallback: Enter Barcode Manually tucked cleanly below main entry fields */}
+              <div className="p-3 rounded-xl bg-[#F4F6F8] dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
+                <label className="block text-xs font-semibold text-[#4B5563] dark:text-slate-300">
+                  {s.enterBarcodeManually}
                 </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  required
-                  value={form.minStockLevel}
-                  onChange={(e) => setForm((f) => ({ ...f, minStockLevel: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.barcode}
-                </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
+                    inputMode="numeric"
                     value={form.barcode}
-                    onChange={(e) => setForm((f) => ({ ...f, barcode: e.target.value }))}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setForm((f) => ({ ...f, barcode: val }));
+                      if (val.trim() !== lastQueriedBarcodeRef.current) {
+                        setLookupState('idle');
+                        setScannedNewBarcode(false);
+                      }
+                      setScanMessage(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleManualFetchDetails();
+                      }
+                    }}
                     placeholder="8901234567890"
-                    className="flex-1 px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    className="w-full sm:flex-1 min-h-[44px] px-3.5 py-2 text-base font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#0F766E]"
                   />
                   <button
                     type="button"
-                    onClick={handleBarcodeLookup}
-                    title={t.scanBarcode}
-                    className="px-3 py-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+                    disabled={lookupState === 'loading' || checkingStore}
+                    onClick={handleManualFetchDetails}
+                    className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-[#0F766E] bg-white hover:bg-[#F0FDFA] border border-[#0F766E]/50 rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
                   >
-                    <ScanBarcode className="w-4 h-4" />
+                    {(lookupState === 'loading' || checkingStore) && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{s.fetchDetailsBtn}</span>
                   </button>
                 </div>
+                {checkingStore && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {s.checkingStore}
+                  </p>
+                )}
+                {!checkingStore && lookupState === 'loading' && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {s.lookingUp}
+                  </p>
+                )}
+                {lookupState === 'found' && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803D]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    {s.foundWithName(foundName || form.name || form.barcode)}
+                  </p>
+                )}
+                {lookupState === 'not_found' && (
+                  <p className="inline-flex items-center gap-1.5 text-xs text-[#4B5563]">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-[#6B7280]" />
+                    {s.notFoundOnline}
+                  </p>
+                )}
+                {lookupState === 'network_error' && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309]">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    {s.networkError}
+                  </p>
+                )}
                 {scanMessage && (
-                  <p className="mt-1 text-[11px] text-slate-500">{scanMessage}</p>
+                  <p className="text-xs text-[#4B5563]">{scanMessage}</p>
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.expiryOptional}
-                </label>
-                <input
-                  type="date"
-                  value={form.expiryDate}
-                  onChange={(e) => setForm((f) => ({ ...f, expiryDate: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-              </div>
+              {/* Collapsible More Details (Optional) */}
+              <div className="pt-1">
+                {(() => {
+                  const filledCount = [
+                    form.category,
+                    form.sku,
+                    form.supplierName,
+                    form.imageUrl,
+                    form.gstRate > 0 ? 'gst' : '',
+                  ].filter(Boolean).length;
+                  return (
+                    <button
+                      type="button"
+                      aria-expanded={moreDetailsOpen}
+                      onClick={() => setMoreDetailsOpen((v) => !v)}
+                      className="w-full min-h-[44px] px-4 py-3 flex items-center justify-between gap-2 text-sm font-semibold text-[#111827] dark:text-slate-100 bg-[#F4F6F8] hover:bg-slate-200/70 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer transition-colors"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="truncate">{s.moreDetailsOptional}</span>
+                        {filledCount > 0 && (
+                          <span className="text-[11px] font-semibold text-[#0F766E] bg-[#F0FDFA] border border-[#99F6E4] px-2 py-0.5 rounded-md whitespace-nowrap">
+                            {filledCount} filled
+                          </span>
+                        )}
+                      </span>
+                      <ChevronDown
+                        className={`w-5 h-5 text-slate-500 transition-transform duration-200 shrink-0 ${
+                          moreDetailsOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  );
+                })()}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t.supplierOptional}
-                </label>
-                <input
-                  type="text"
-                  list="supplier-options"
-                  value={form.supplierName}
-                  onChange={(e) => setForm((f) => ({ ...f, supplierName: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
-                <datalist id="supplier-options">
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.name} />
-                  ))}
-                </datalist>
-              </div>
+                {moreDetailsOpen && (
+                  <div className="mt-4 space-y-4">
+                    {scanMeta && (
+                      <div className="p-3 rounded-lg bg-[#F0FDFA] border border-[#99F6E4] text-xs space-y-1">
+                        <div className="font-semibold text-[#0F766E]">
+                          Detected from {scanMeta.source}
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[#374151]">
+                          {scanMeta.brand && (
+                            <div>
+                              <span className="text-[#6B7280]">Brand:</span> {scanMeta.brand}
+                            </div>
+                          )}
+                          {scanMeta.netWeight && (
+                            <div>
+                              <span className="text-[#6B7280]">Pack:</span> {scanMeta.netWeight}
+                            </div>
+                          )}
+                          {scanMeta.categoryHint && (
+                            <div>
+                              <span className="text-[#6B7280]">Type:</span> {scanMeta.categoryHint}
+                            </div>
+                          )}
+                          {scanMeta.batchNumber && (
+                            <div>
+                              <span className="text-[#6B7280]">Batch:</span>{' '}
+                              <span className="font-mono">{scanMeta.batchNumber}</span>
+                            </div>
+                          )}
+                          {scanMeta.bestBeforeMonths && (
+                            <div>
+                              <span className="text-[#6B7280]">Shelf life:</span>{' '}
+                              {scanMeta.bestBeforeMonths} months
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {imgLabels.pasteUrl}
-                </label>
-                <input
-                  type="url"
-                  value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
-                  onChange={(e) => setForm((f) => ({ ...f, imageUrl: e.target.value }))}
-                  placeholder={form.imageUrl.startsWith('data:') ? 'Uploaded photo saved' : 'https://...'}
-                  className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-                />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {t.category}
+                        </label>
+                        <select
+                          value={form.category}
+                          onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-base bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                        >
+                          {categoryNames.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {t.sku}
+                        </label>
+                        <input
+                          type="text"
+                          value={form.sku}
+                          onChange={(e) => setForm((f) => ({ ...f, sku: e.target.value }))}
+                          placeholder="Auto"
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {t.gstRate}
+                        </label>
+                        <select
+                          value={form.gstRate}
+                          onChange={(e) => setForm((f) => ({ ...f, gstRate: Number(e.target.value) as 0 | 5 | 12 | 18 }))}
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                        >
+                          <option value={0}>0%</option>
+                          <option value={5}>5%</option>
+                          <option value={12}>12%</option>
+                          <option value={18}>18%</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {t.minStockLevel}
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="any"
+                          required
+                          value={form.minStockLevel}
+                          onChange={(e) => setForm((f) => ({ ...f, minStockLevel: e.target.value }))}
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-base font-mono bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {t.supplierOptional}
+                        </label>
+                        <input
+                          type="text"
+                          list="supplier-options"
+                          value={form.supplierName}
+                          onChange={(e) => setForm((f) => ({ ...f, supplierName: e.target.value }))}
+                          placeholder="Brand / Supplier"
+                          className="w-full min-h-[44px] px-3.5 py-2.5 text-base bg-[#F4F6F8] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:bg-white focus:border-[#0F766E]"
+                        />
+                        <datalist id="supplier-options">
+                          {suppliers.map((sup) => (
+                            <option key={sup.id} value={sup.name} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          {imgLabels.pasteUrl}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {form.imageUrl && (
+                            <ProductThumb name={form.name || 'P'} src={form.imageUrl} size="md" />
+                          )}
+                          <input
+                            type="url"
+                            value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
+                            onChange={(e) => {
+                              setForm((f) => ({ ...f, imageUrl: e.target.value }));
+                              if (fieldErrors.imageUrl) setFieldErrors((fe) => ({ ...fe, imageUrl: false }));
+                            }}
+                            placeholder={form.imageUrl.startsWith('data:') ? 'Captured photo saved' : 'https://...'}
+                            className={`flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 text-base rounded-lg border focus:outline-none ${
+                              fieldErrors.imageUrl
+                                ? 'bg-red-50 border-[#DC2626] text-[#111827] focus:border-[#DC2626]'
+                                : 'bg-[#F4F6F8] dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:bg-white focus:border-[#0F766E]'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
             {formError && (
-              <div className="mx-5 mb-3 p-2.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg">
+              <div className="shrink-0 mx-4 mb-2 p-3 text-sm font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg">
                 {formError}
               </div>
             )}
 
-            <div className="px-5 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">
+            {/* Pinned Footer */}
+            <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex gap-3">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                onClick={() => {
+                  resetLabelScanState();
+                  setModalOpen(false);
+                }}
+                className="min-h-[44px] flex-1 px-4 py-2.5 text-base font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 {t.cancel}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2 text-xs font-semibold text-white bg-[#0E7490] hover:bg-[#155E75] rounded-lg cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] flex-1 px-5 py-2.5 text-base font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer disabled:opacity-60"
               >
                 {saving ? t.loading : t.save}
               </button>
@@ -963,7 +2001,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       {/* Quick Update Qty Modal */}
       {qtyEditProduct && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 ds-modal-backdrop flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/40 ds-modal-backdrop flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
         >
@@ -985,19 +2023,19 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
               autoFocus
               value={qtyEditValue}
               onChange={(e) => setQtyEditValue(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              className="w-full min-h-[44px] px-3 py-2 text-base font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setQtyEditProduct(null)}
-                className="px-3 py-1.5 text-xs bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                className="min-h-[44px] px-4 py-2 text-sm font-semibold bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
               >
                 {t.cancel}
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0E7490] rounded-lg cursor-pointer"
+                className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
               >
                 {t.save}
               </button>
@@ -1014,6 +2052,25 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
         cancelLabel={t.cancel}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        language={language}
+        mode="single"
+        initialCameraResult={cameraResult}
+        onClose={closeCameraScanner}
+        onScanSingle={(raw, meta) => {
+          void runBarcodeLookup(raw, {
+            force: true,
+            focusNameOnMiss: true,
+            isScan: true,
+            imageDataUrl: meta?.imageDataUrl,
+          });
+        }}
+        onFallbackPhoto={(file, imageDataUrl) => {
+          void processLabelFile(file, imageDataUrl);
+        }}
       />
     </div>
   );

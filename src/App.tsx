@@ -18,16 +18,24 @@ import {
   LogOut,
   Menu,
   Package,
+  RefreshCw,
   Settings,
   ShoppingBag,
   ShoppingCart,
   Store,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { auth, db, testConnection } from './lib/firebase';
-import { ensureUserAndShop, updateShopProfile, updateUserPreferences } from './lib/shopService';
+import {
+  ensureUserAndShop,
+  sendWelcomeEmailOnce,
+  updateShopProfile,
+  updateUserPreferences,
+} from './lib/shopService';
 import { TRANSLATIONS } from './i18n/translations';
+import { COMMERCE_I18N } from './i18n/commerceTranslations';
 import {
   AppLanguage,
   CategoryDoc,
@@ -61,6 +69,13 @@ import { SplashIntro } from './components/SplashIntro';
 
 const LANG_KEY = 'dukansmart_lang';
 
+function isAccountVerified(u: User | null): boolean {
+  if (!u) return false;
+  if (u.emailVerified) return true;
+  if (u.phoneNumber) return true;
+  return u.providerData.some((p) => p.providerId === 'phone');
+}
+
 export default function App() {
   const [language, setLanguage] = useState<AppLanguage>(() => {
     const saved = localStorage.getItem(LANG_KEY);
@@ -70,12 +85,14 @@ export default function App() {
   // Auth & pre-login landing state
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [isAccountReady, setIsAccountReady] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
   const [shop, setShop] = useState<ShopDoc | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [preAuthScreen, setPreAuthScreen] = useState<'intro' | 'auth'>('intro');
   const [initialAuthMode, setInitialAuthMode] = useState<'login' | 'register'>('login');
+  const welcomeAttemptedRef = useRef<Set<string>>(new Set());
 
   // Live Firestore collections
   const [products, setProducts] = useState<ShopProductDoc[]>([]);
@@ -93,6 +110,11 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<MainNavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [autoOpenAddProduct, setAutoOpenAddProduct] = useState(false);
+  const [addProductPrefill, setAddProductPrefill] = useState<{
+    barcode?: string;
+    name?: string;
+    imageUrl?: string;
+  } | null>(null);
 
   // Toast / non-repeating alert popup state
   const [toast, setToast] = useState<{
@@ -102,8 +124,12 @@ export default function App() {
   const seenAlertKeysRef = useRef<Set<string>>(new Set());
   const [splashDone, setSplashDone] = useState(false);
   const handleSplashFinish = useCallback(() => setSplashDone(true), []);
+  const [syncStatus, setSyncStatus] = useState<'online' | 'offline' | 'syncing'>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
+  );
 
   const t = TRANSLATIONS[language];
+  const c = COMMERCE_I18N[language];
 
   const showToast = useCallback(
     (msg: string, tone: 'success' | 'error' | 'info' | 'alert' = 'info') => {
@@ -133,29 +159,91 @@ export default function App() {
     void testConnection();
   }, []);
 
+  // Live online / offline / re-syncing indicator (never blocks billing)
+  useEffect(() => {
+    let settleTimer: number | undefined;
+    const handleOnline = () => {
+      setSyncStatus('syncing');
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        setSyncStatus(navigator.onLine ? 'online' : 'offline');
+      }, 1500);
+    };
+    const handleOffline = () => {
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+      setSyncStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+    };
+  }, []);
+
   const loadUserAndShop = useCallback(
     async (firebaseUser: User) => {
-      if (!firebaseUser.emailVerified) {
+      if (!isAccountVerified(firebaseUser)) {
         setUserProfile(null);
         setShop(null);
+        setProfileError(null);
         return;
       }
       setLoadingProfile(true);
+      setProfileError(null);
       try {
+        const safeName =
+          firebaseUser.displayName ||
+          firebaseUser.email?.split('@')[0] ||
+          firebaseUser.phoneNumber ||
+          'Shop Owner';
         const res = await ensureUserAndShop(
           firebaseUser.uid,
-          firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Shop Owner',
+          safeName,
           firebaseUser.email || '',
           language,
           'light'
         );
         setUserProfile(res.profile);
         setShop(res.shop);
+        const resolvedLang = res.profile?.preferredLanguage || language;
         if (res.profile?.preferredLanguage) {
           setLanguage(res.profile.preferredLanguage);
         }
+
+        // One-time Welcome / Partnership email for verified Google & Email users
+        if (
+          res.profile?.onboardingComplete &&
+          res.shop &&
+          firebaseUser.email &&
+          !res.profile.welcomeEmailSent &&
+          !welcomeAttemptedRef.current.has(firebaseUser.uid)
+        ) {
+          welcomeAttemptedRef.current.add(firebaseUser.uid);
+          void sendWelcomeEmailOnce({
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            displayName: res.profile.displayName || safeName,
+            shopName: res.shop.name,
+            language: resolvedLang,
+            alreadyMarkedSent: Boolean(res.profile.welcomeEmailSent),
+          }).then((mailRes) => {
+            if (mailRes.triggered) {
+              setUserProfile((prev) => (prev ? { ...prev, welcomeEmailSent: true } : prev));
+              const welcomeMsg =
+                resolvedLang === 'te'
+                  ? 'DukanSmart కు స్వాగతం! మాతో భాగస్వామ్యం అయినందుకు ధన్యవాదాలు.'
+                  : resolvedLang === 'hi'
+                  ? 'DukanSmart में आपका स्वागत है! हमारे साथ जुड़ने के लिए धन्यवाद।'
+                  : 'Welcome to DukanSmart! Thanks for partnering with us.';
+              showToast(welcomeMsg, 'success');
+            }
+          });
+        }
       } catch (err) {
         console.error('Failed to load shop profile:', err);
+        setProfileError('Unable to load your shop profile. Please check your connection and retry.');
         showToast('Unable to load your shop profile. Please retry.', 'error');
       } finally {
         setLoadingProfile(false);
@@ -167,7 +255,7 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
-      setIsEmailVerified(Boolean(nextUser?.emailVerified));
+      setIsAccountReady(isAccountVerified(nextUser));
       setAuthReady(true);
       if (nextUser) {
         await loadUserAndShop(nextUser);
@@ -196,7 +284,7 @@ export default function App() {
 
   // Subscribe to Firestore shop subcollections (strictly gated & bounded)
   const canSubscribe = Boolean(
-    authReady && user && isEmailVerified && userProfile?.onboardingComplete && shop
+    authReady && user && isAccountReady && userProfile?.onboardingComplete && shop
   );
 
   useEffect(() => {
@@ -294,7 +382,7 @@ export default function App() {
   const handleChangeLanguagePersisted = async (nextLang: AppLanguage) => {
     setLanguage(nextLang);
     localStorage.setItem(LANG_KEY, nextLang);
-    if (user && isEmailVerified && userProfile?.onboardingComplete) {
+    if (user && isAccountReady && userProfile?.onboardingComplete) {
       try {
         await Promise.all([
           updateUserPreferences(user.uid, { preferredLanguage: nextLang }),
@@ -311,8 +399,8 @@ export default function App() {
     try {
       await auth.currentUser.reload();
       await auth.currentUser.getIdToken(true);
-      const verified = Boolean(auth.currentUser.emailVerified);
-      setIsEmailVerified(verified);
+      const verified = isAccountVerified(auth.currentUser);
+      setIsAccountReady(verified);
       setUser(auth.currentUser);
       if (verified) {
         await loadUserAndShop(auth.currentUser);
@@ -337,7 +425,7 @@ export default function App() {
   };
 
   // Loading gate
-  if (!authReady || (user && isEmailVerified && loadingProfile && !shop)) {
+  if (!authReady || (user && isAccountReady && loadingProfile && !shop)) {
     return (
       <>
         {!splashDone && <SplashIntro language={language} onFinish={handleSplashFinish} />}
@@ -350,6 +438,36 @@ export default function App() {
           </div>
         </div>
       </>
+    );
+  }
+
+  // Profile load error retry gate (prevents getting stuck in onboarding on transient network failures)
+  if (user && isAccountReady && profileError && !shop) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F6F8] text-[#111827] p-4">
+        <div className="max-w-sm w-full bg-white border border-[#D1D5DB] rounded-xl p-6 text-center space-y-4">
+          <div className="w-11 h-11 mx-auto rounded-lg bg-red-50 text-[#DC2626] flex items-center justify-center border border-[#FCA5A5]">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <p className="text-sm font-medium text-[#374151]">{profileError}</p>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => void loadUserAndShop(user)}
+              className="w-full py-2.5 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut(auth)}
+              className="w-full py-2 text-xs font-semibold text-[#4B5563] hover:text-[#DC2626] cursor-pointer"
+            >
+              {t.logout}
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -391,7 +509,7 @@ export default function App() {
     );
   }
 
-  if (!isEmailVerified) {
+  if (!isAccountReady) {
     return (
       <OnboardingAuthFlow
         stage="verify_email"
@@ -578,6 +696,44 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Compact Online / Sync / Offline Status Indicator */}
+            <div
+              role="status"
+              aria-live="polite"
+              title={
+                syncStatus === 'offline'
+                  ? c.syncOffline
+                  : syncStatus === 'syncing'
+                  ? c.syncSyncing
+                  : c.syncOnline
+              }
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                syncStatus === 'offline'
+                  ? 'bg-amber-50 text-[#B45309] border-[#FCD34D]'
+                  : syncStatus === 'syncing'
+                  ? 'bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]'
+                  : 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
+              }`}
+            >
+              {syncStatus === 'offline' ? (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">{c.syncOffline}</span>
+                  <span className="hidden sm:inline md:hidden">{c.syncOfflineShort}</span>
+                </>
+              ) : syncStatus === 'syncing' ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="hidden sm:inline">{c.syncSyncing}</span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-[#16A34A] shrink-0" />
+                  <span className="hidden md:inline">{c.syncOnline}</span>
+                </>
+              )}
+            </div>
+
             {/* Language Switcher */}
             <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F4F6F8] border border-[#D1D5DB] rounded-lg">
               {(['en', 'te', 'hi'] as AppLanguage[]).map((code) => (
@@ -659,6 +815,8 @@ export default function App() {
               notifications={notifications}
               autoOpenAdd={autoOpenAddProduct}
               onAutoOpenConsumed={() => setAutoOpenAddProduct(false)}
+              initialAddPrefill={addProductPrefill}
+              onInitialPrefillConsumed={() => setAddProductPrefill(null)}
               onNotify={(msg) => showToast(msg, 'success')}
             />
           )}
@@ -671,14 +829,20 @@ export default function App() {
               products={products}
               sales={sales}
               notifications={notifications}
-              onNotify={(msg) => showToast(msg, 'success')}
+              onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
               onGoToInventory={() => navigate('inventory')}
+              onGoToSettings={() => navigate('settings')}
+              onAddMissingProduct={(prefill) => {
+                setAddProductPrefill(prefill);
+                navigate('inventory');
+              }}
             />
           )}
 
           {activeSection === 'udhaar' && (
             <ShopUdhaarView
               shopId={user.uid}
+              shopName={shop.name}
               language={language}
               entries={udhaarEntries}
               onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
@@ -737,17 +901,22 @@ export default function App() {
               products={products}
               sales={sales}
               purchases={purchases}
+              udhaarEntries={udhaarEntries}
+              onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
             />
           )}
 
           {activeSection === 'assistant' && (
             <SmartShopAssistant
               variant="page"
+              shopId={user.uid}
               language={language}
               shop={shop}
               products={products}
               sales={sales}
               purchases={purchases}
+              notifications={notifications}
+              onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
             />
           )}
 
@@ -762,6 +931,7 @@ export default function App() {
               sales={sales}
               purchases={purchases}
               notifications={notifications}
+              udhaarEntries={udhaarEntries}
               onChangeLanguage={handleChangeLanguagePersisted}
               onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
             />

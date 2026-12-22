@@ -37,6 +37,7 @@ export interface UserProfileDoc {
   theme: ThemeMode;
   shopId: string;
   onboardingComplete: boolean;
+  welcomeEmailSent?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -49,6 +50,8 @@ export interface ShopDoc {
   address: string;
   phone: string;
   gstNumber: string;
+  upiId?: string;
+  upiPayeeName?: string;
   defaultLowStockThreshold: number;
   currency: 'INR';
   createdAt?: Timestamp;
@@ -92,6 +95,7 @@ export interface ShopProductDoc {
   quantity: number;
   minStockLevel: number;
   supplierName: string;
+  mfgDate?: string; // YYYY-MM-DD or ''
   expiryDate: string; // YYYY-MM-DD or ''
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -104,7 +108,7 @@ export interface SaleDoc {
   invoiceNo: string;
   customerName: string;
   customerPhone: string;
-  paymentMethod: 'Cash' | 'UPI' | 'Card';
+  paymentMethod: 'Cash' | 'UPI' | 'Card' | 'Udhaar';
   subtotal: number;
   discountPercent: number;
   discountAmount: number;
@@ -217,10 +221,46 @@ export interface UdhaarDoc {
   phone: string;
   amount: number;
   note: string;
+  photoUrl?: string;
   status: 'pending' | 'paid';
   paidDate: string; // YYYY-MM-DD or ''
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export type AssistantAction =
+  | {
+      type: 'add_product';
+      name: string;
+      sellingPrice: number;
+      purchasePrice: number;
+      quantity: number;
+      unit: string;
+      category: string;
+      barcode: string;
+      expiryDate: string;
+    }
+  | {
+      type: 'update_product';
+      productId: string;
+      productName: string;
+      quantityMode: 'set' | 'delta';
+      quantity: number | null;
+      sellingPrice: number | null;
+      purchasePrice: number | null;
+    }
+  | {
+      type: 'delete_product';
+      productId: string;
+      productName: string;
+    };
+
+export interface PendingDeleteState {
+  productId: string;
+  productName: string;
+  quantity: number;
+  unit: string;
+  status: 'pending' | 'deleting' | 'deleted' | 'cancelled';
 }
 
 export interface ChatMessage {
@@ -228,5 +268,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   mode?: 'ai' | 'fallback' | 'error';
+  actionBadge?: string;
+  pendingDelete?: PendingDeleteState;
   timestamp: string;
 }
+
