@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
   Download,
   FileText,
   MessageCircle,
@@ -11,12 +12,15 @@ import {
   Search,
   ShoppingCart,
   Trash2,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { formatINR } from '../data/initialData';
 import { TRANSLATIONS } from '../i18n/translations';
 import { SCANNER_I18N } from '../i18n/scannerTranslations';
 import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import { CUSTOMER_I18N } from '../i18n/customerTranslations';
 import {
   CameraAccessResult,
   isRetailBarcode,
@@ -32,19 +36,23 @@ import {
   exportSalesCsvFile,
   formatInvoiceDateTime,
 } from '../lib/commerceUtils';
+import { buildUnifiedCustomers, isWalkInName } from '../lib/customerUtils';
 import {
   addUdhaarEntry,
   fetchSaleItems,
   findProductByBarcode,
   recordSaleAtomic,
+  upsertCustomerRecord,
 } from '../lib/shopService';
 import {
   AppLanguage,
+  CustomerDoc,
   NotificationDoc,
   SaleDoc,
   SaleItemDoc,
   ShopDoc,
   ShopProductDoc,
+  UdhaarDoc,
 } from '../types/shop';
 import { ProductThumb } from './ProductThumb';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -57,6 +65,10 @@ interface ShopSalesViewProps {
   products: ShopProductDoc[];
   sales: SaleDoc[];
   notifications: NotificationDoc[];
+  customers?: CustomerDoc[];
+  udhaarEntries?: UdhaarDoc[];
+  prefillCustomer?: { name: string; phone: string } | null;
+  onPrefillCustomerConsumed?: () => void;
   onNotify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   onGoToInventory: () => void;
   onGoToSettings?: () => void;
@@ -70,6 +82,10 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
   products,
   sales,
   notifications,
+  customers = [],
+  udhaarEntries = [],
+  prefillCustomer = null,
+  onPrefillCustomerConsumed,
   onNotify,
   onGoToInventory,
   onGoToSettings,
@@ -78,10 +94,14 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
   const t = TRANSLATIONS[language];
   const s = SCANNER_I18N[language];
   const c = COMMERCE_I18N[language];
+  const cu = CUSTOMER_I18N[language];
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<{ productId: string; quantity: number }[]>([]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
+  const [customerQuery, setCustomerQuery] = useState('');
+  const customerPickerRef = useRef<HTMLDivElement>(null);
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI' | 'Card' | 'Udhaar'>('Cash');
   const [discountPercent, setDiscountPercent] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -100,6 +120,45 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
     imageUrl?: string;
     loading: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    if (!prefillCustomer) return;
+    setCustomerName(prefillCustomer.name || '');
+    setCustomerPhone(prefillCustomer.phone || '');
+    setCustomerPickerOpen(false);
+    setCustomerQuery('');
+    onPrefillCustomerConsumed?.();
+  }, [prefillCustomer, onPrefillCustomerConsumed]);
+
+  useEffect(() => {
+    if (!customerPickerOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (customerPickerRef.current && !customerPickerRef.current.contains(e.target as Node)) {
+        setCustomerPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [customerPickerOpen]);
+
+  const unifiedCustomers = useMemo(
+    () => buildUnifiedCustomers({ customers, sales, udhaarEntries }),
+    [customers, sales, udhaarEntries]
+  );
+
+  const matchingCustomers = useMemo(() => {
+    const q = customerQuery.trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    return unifiedCustomers
+      .filter((cust) => {
+        if (!q) return true;
+        const nameMatch = cust.name.toLowerCase().includes(q);
+        const phoneMatch = cust.phone.toLowerCase().includes(q);
+        const normMatch = Boolean(digits && cust.normalizedPhone.includes(digits));
+        return nameMatch || phoneMatch || normMatch;
+      })
+      .slice(0, 8);
+  }, [unifiedCustomers, customerQuery]);
 
   const openCameraScanner = async () => {
     const res = await requestCameraStream();
@@ -274,6 +333,7 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
       });
 
       // If Udhaar was chosen at checkout, auto-log it into the pending Udhaar ledger
+      // (addUdhaarEntry also auto-upserts the customer record in Firestore)
       if (paymentMethod === 'Udhaar' && savedSale.grandTotal > 0) {
         try {
           await addUdhaarEntry(shopId, {
@@ -287,12 +347,24 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
           onNotify(`Sale ${invoiceNo} saved. Please verify Udhaar entry manually.`, 'info');
         }
       } else {
+        // Automatically save/link non-walk-in customers to Firestore directory
+        if (!isWalkInName(safeCustomer) || safePhone) {
+          void upsertCustomerRecord(shopId, {
+            name: safeCustomer,
+            phone: safePhone,
+            preserveExisting: true,
+          }).catch(() => {
+            // Best-effort sync; bill is already persisted
+          });
+        }
         onNotify(c.billSavedReady, 'success');
       }
 
       setCart([]);
       setCustomerName('');
       setCustomerPhone('');
+      setCustomerPickerOpen(false);
+      setCustomerQuery('');
       setDiscountPercent(0);
       setViewingSale({ sale: savedSale, items: savedItems, justSaved: true });
     } catch (err) {
@@ -565,21 +637,157 @@ export const ShopSalesView: React.FC<ShopSalesViewProps> = ({
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">{t.recordSale}</h2>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <input
-              type="text"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder={t.customerName}
-              className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="tel"
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder={t.customerPhone}
-              className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
+          <div className="space-y-2.5" ref={customerPickerRef}>
+            <div className="relative">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                {cu.checkoutSelectLabel}
+              </label>
+              <button
+                type="button"
+                onClick={() => setCustomerPickerOpen((o) => !o)}
+                className="w-full min-h-[38px] px-3 py-2 text-xs font-medium text-left bg-[#F4F6F8] hover:bg-slate-100 border border-[#D1D5DB] rounded-lg flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {customerName.trim() || customerPhone.trim() ? (
+                    <UserCheck className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                  ) : (
+                    <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  )}
+                  <span className="truncate text-[#111827]">
+                    {customerName.trim() || customerPhone.trim()
+                      ? `${cu.checkoutSelectedPrefix}: ${customerName.trim() || customerPhone.trim()}`
+                      : cu.checkoutWalkIn}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1 shrink-0">
+                  {(customerName.trim() || customerPhone.trim()) && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setCustomerName('');
+                        setCustomerPhone('');
+                        setCustomerQuery('');
+                      }}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.stopPropagation();
+                          ev.preventDefault();
+                          setCustomerName('');
+                          setCustomerPhone('');
+                          setCustomerQuery('');
+                        }
+                      }}
+                      className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-red-600 rounded"
+                    >
+                      {cu.checkoutClearBtn}
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-500 transition-transform ${
+                      customerPickerOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {customerPickerOpen && (
+                <div className="absolute left-0 right-0 mt-1 z-30 bg-white border border-[#D1D5DB] rounded-lg overflow-hidden shadow-lg">
+                  <div className="p-2 border-b border-slate-100">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={customerQuery}
+                        onChange={(e) => setCustomerQuery(e.target.value)}
+                        placeholder={cu.checkoutSearchPlaceholder}
+                        className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-[#D1D5DB] rounded-md"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-100">
+                    {matchingCustomers.length === 0 ? (
+                      <div className="p-3 text-center space-y-2">
+                        <p className="text-xs text-slate-500">{cu.checkoutNoMatches}</p>
+                        {customerQuery.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const raw = customerQuery.trim();
+                              const isMostlyDigits = /^\+?\d[\d\s-]{6,}$/.test(raw);
+                              if (isMostlyDigits) {
+                                setCustomerPhone(raw);
+                              } else {
+                                setCustomerName(raw);
+                              }
+                              setCustomerPickerOpen(false);
+                              setCustomerQuery('');
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-md cursor-pointer"
+                          >
+                            {cu.checkoutUseAsNew}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      matchingCustomers.map((cust) => (
+                        <button
+                          key={cust.key}
+                          type="button"
+                          onClick={() => {
+                            setCustomerName(cust.name);
+                            setCustomerPhone(cust.phone);
+                            setCustomerPickerOpen(false);
+                            setCustomerQuery('');
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-[#F0FDFA] flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-7 h-7 rounded-full bg-[#F0FDFA] border border-[#99F6E4] text-[#0F766E] text-xs font-bold flex items-center justify-center shrink-0">
+                              {(cust.name || '?').trim().charAt(0).toUpperCase()}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-[#111827] truncate">
+                                {cust.name}
+                              </div>
+                              {cust.phone && (
+                                <div className="text-[11px] font-mono text-slate-500 truncate">
+                                  {cust.phone}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          {cust.pendingUdhaar > 0 && (
+                            <span className="text-[10px] font-mono font-bold text-[#DC2626] bg-red-50 border border-red-200 px-1.5 py-0.5 rounded shrink-0">
+                              {cu.dueBadge}: {formatINR(cust.pendingUdhaar)}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder={t.customerName}
+                className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+              <input
+                type="tel"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder={t.customerPhone}
+                className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
           </div>
 
           <div className="border-y border-slate-200 dark:border-slate-800 py-3 max-h-48 overflow-y-auto space-y-2">

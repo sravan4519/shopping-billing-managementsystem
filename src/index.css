@@ -177,17 +177,17 @@
 }
 
 .ds-view-enter {
-  animation: dsViewEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dsViewEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .ds-modal-backdrop {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  animation: dsBackdropIn 160ms ease-out both;
+  animation: dsBackdropIn 160ms ease-out backwards;
 }
 
 .ds-modal-panel {
-  animation: dsModalIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dsModalIn 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .ds-drawer-enter {
@@ -418,7 +418,7 @@
 
 .ds-modal-panel-3d {
   transform-origin: center center;
-  animation: dsModal3DIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dsModal3DIn 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .ds-scanner-stage {

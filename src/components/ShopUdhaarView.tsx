@@ -1,12 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { AlertCircle, Camera, Check, CheckCircle2, Copy, Download, Loader2, MessageCircle, Phone, Plus, Trash2, Wallet, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Camera, Check, CheckCircle2, Copy, Download, MessageCircle, Phone, Plus, Trash2, Wallet, X } from 'lucide-react';
 import { formatINR } from '../data/initialData';
 import { COMMERCE_I18N } from '../i18n/commerceTranslations';
+import { UDHAAR_PHOTO_I18N } from '../i18n/udhaarPhotoTranslations';
 import { exportUdhaarCsvFile } from '../lib/commerceUtils';
-import { compressCustomerAvatar, compressPhotoForFaceCheck, sanitizeImageUrl } from '../lib/imageUtils';
+import { sanitizeImageUrl } from '../lib/imageUtils';
 import { addUdhaarEntry, deleteUdhaarEntry, markUdhaarPaid } from '../lib/shopService';
 import { AppLanguage, UdhaarDoc } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
+import { CustomerPhotoSnapModal } from './CustomerPhotoSnapModal';
 
 function normalizeIndianPhone(raw: string): { display: string; tel: string; wa: string } | null {
   const trimmed = (raw ?? '').trim();
@@ -103,15 +105,13 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
   entries,
   onNotify,
 }) => {
-  const photoInputRef = useRef<HTMLInputElement>(null);
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [photoVerified, setPhotoVerified] = useState(false);
-  const [photoError, setPhotoError] = useState('');
-  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState<'pending' | 'paid' | 'all'>('pending');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -157,93 +157,7 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
     }
   };
 
-  const photoLabels =
-    language === 'te'
-      ? {
-          addPhoto: 'ఫోటో జోడించు',
-          changePhoto: 'ఫోటో మార్చు',
-          removePhoto: 'తీసివేయి',
-          optional: 'కస్టమర్ ఫోటో (మనిషి ఫోటో మాత్రమే, ఐచ్ఛికం)',
-          processing: 'మనిషి ఫోటోనా అని తనిఖీ చేస్తోంది...',
-          verified: 'మనిషి ఫోటో నిర్ధారించబడింది',
-          notHuman: 'దయచేసి స్పష్టమైన మనిషి ఫోటోను మాత్రమే అప్‌లోడ్ చేయండి (వస్తువులు, జంతువులు లేదా కార్టూన్లు అనుమతించబడవు).',
-          verifyFailed: 'ఫోటోను తనిఖీ చేయలేకపోయాము. దయచేసి మళ్ళీ ప్రయత్నించండి.',
-        }
-      : language === 'hi'
-      ? {
-          addPhoto: 'फोटो जोड़ें',
-          changePhoto: 'फोटो बदलें',
-          removePhoto: 'हटाएं',
-          optional: 'ग्राहक फोटो (केवल व्यक्ति की फोटो, वैकल्पिक)',
-          processing: 'व्यक्ति की फोटो जाँची जा रही है...',
-          verified: 'व्यक्ति की फोटो सत्यापित',
-          notHuman: 'कृपया केवल किसी असली व्यक्ति की साफ़ फोटो अपलोड करें (सामान, जानवर या कार्टून स्वीकार नहीं हैं)।',
-          verifyFailed: 'फोटो सत्यापित नहीं हो सकी। कृपया फिर से प्रयास करें।',
-        }
-      : {
-          addPhoto: 'Add Photo',
-          changePhoto: 'Change Photo',
-          removePhoto: 'Remove',
-          optional: 'Customer Photo (real human only, optional)',
-          processing: 'Checking if human...',
-          verified: 'Human photo verified',
-          notHuman: 'Please upload a clear photo of a real person (products, objects, animals, or cartoons are not allowed).',
-          verifyFailed: 'Could not verify photo right now. Please try again.',
-        };
-
-  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setProcessingPhoto(true);
-    setPhotoError('');
-    try {
-      const checkPayload = await compressPhotoForFaceCheck(file);
-      const res = await fetch('/api/udhaar/verify-human', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: checkPayload.base64Data,
-          mimeType: checkPayload.mimeType,
-          language,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        isHuman?: boolean;
-        faceCount?: number;
-        reason?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        const errMsg = data.error || photoLabels.verifyFailed;
-        setPhotoError(errMsg);
-        onNotify(errMsg, 'error');
-        return;
-      }
-
-      if (!data.isHuman || (data.faceCount ?? 0) < 1) {
-        const rejectMsg = data.reason
-          ? `${data.reason} ${photoLabels.notHuman}`
-          : photoLabels.notHuman;
-        setPhotoError(rejectMsg);
-        onNotify(rejectMsg, 'error');
-        return;
-      }
-
-      const compressed = await compressCustomerAvatar(file);
-      setPhotoUrl(compressed);
-      setPhotoVerified(true);
-      setPhotoError('');
-      onNotify(photoLabels.verified, 'success');
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : photoLabels.verifyFailed;
-      setPhotoError(errMsg);
-      onNotify(errMsg, 'error');
-    } finally {
-      setProcessingPhoto(false);
-    }
-  };
+  const photoLabels = UDHAAR_PHOTO_I18N[language];
 
   const heading =
     language === 'te'
@@ -303,7 +217,6 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
       setNote('');
       setPhotoUrl('');
       setPhotoVerified(false);
-      setPhotoError('');
       onNotify('Udhaar entry saved.', 'success');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to save entry.', 'error');
@@ -454,7 +367,6 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
                   onClick={() => {
                     setPhotoUrl('');
                     setPhotoVerified(false);
-                    setPhotoError('');
                   }}
                   className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-white border border-[#D1D5DB] text-[#4B5563] hover:text-[#DC2626] hover:border-[#DC2626] flex items-center justify-center shadow-xs cursor-pointer"
                 >
@@ -462,33 +374,14 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
                 </button>
               )}
             </div>
-            <input
-              ref={photoInputRef}
-              type="file"
-              accept="image/*"
-              capture="user"
-              onChange={(e) => void handlePhotoChange(e)}
-              className="hidden"
-            />
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <button
                 type="button"
-                disabled={processingPhoto}
-                onClick={() => photoInputRef.current?.click()}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                onClick={() => setPhotoModalOpen(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg cursor-pointer whitespace-nowrap"
               >
-                {processingPhoto ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Camera className="w-4 h-4" />
-                )}
-                <span>
-                  {processingPhoto
-                    ? photoLabels.processing
-                    : photoUrl
-                    ? photoLabels.changePhoto
-                    : photoLabels.addPhoto}
-                </span>
+                <Camera className="w-4 h-4" />
+                <span>{photoUrl ? photoLabels.changePhoto : photoLabels.addPhoto}</span>
               </button>
               <span className="text-xs text-[#6B7280]">
                 {photoUrl && photoVerified ? (
@@ -499,20 +392,11 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
               </span>
             </div>
           </div>
-          {photoError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 px-3 py-2 text-xs font-medium text-[#DC2626] bg-red-50 border border-[#FCA5A5] rounded-lg"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{photoError}</span>
-            </div>
-          )}
         </div>
 
         <button
           type="submit"
-          disabled={saving || processingPhoto}
+          disabled={saving}
           className="ds-btn inline-flex items-center gap-2 px-6 py-3 text-sm font-bold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer disabled:opacity-60"
         >
           <Plus className="w-4 h-4" />
@@ -686,6 +570,17 @@ export const ShopUdhaarView: React.FC<ShopUdhaarViewProps> = ({
         cancelLabel="Cancel"
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <CustomerPhotoSnapModal
+        open={photoModalOpen}
+        language={language}
+        onClose={() => setPhotoModalOpen(false)}
+        onVerified={(avatarDataUrl) => {
+          setPhotoUrl(avatarDataUrl);
+          setPhotoVerified(true);
+        }}
+        onNotify={onNotify}
       />
     </div>
   );

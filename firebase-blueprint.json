@@ -41,17 +41,44 @@
           "enum": [
             "grocery",
             "supermarket",
-            "medical",
-            "clothing",
-            "electronics",
-            "vegetables",
+            "beverages",
             "bakery",
-            "stationery",
+            "dairy",
+            "salon",
+            "beauty_parlour",
+            "medical",
+            "clinic",
+            "clothing",
+            "tailoring",
+            "electronics",
+            "mobile_repair",
             "hardware",
+            "electrical",
+            "paints",
+            "stationery",
+            "print_shop",
+            "footwear",
+            "fancy",
+            "jewellery",
+            "vegetables",
+            "meat_fish",
+            "tea_stall",
+            "restaurant",
+            "auto_parts",
+            "mechanic",
+            "furniture",
+            "utensils",
+            "agro",
+            "pet_shop",
+            "flower_shop",
+            "gift_toy",
+            "laundry",
+            "photo_studio",
             "general",
             "other"
           ]
         },
+        "customShopType": { "type": "string", "minLength": 0, "maxLength": 80 },
         "language": { "type": "string", "enum": ["en", "te", "hi"] },
         "address": { "type": "string", "minLength": 0, "maxLength": 300 },
         "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
@@ -268,6 +295,24 @@
       },
       "required": ["ownerId", "shopId", "customerName", "phone", "amount", "note", "status", "paidDate", "createdAt", "updatedAt"]
     },
+    "Customer": {
+      "title": "Customer",
+      "description": "Shop customer profile linked to sales invoices and Udhaar records.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "normalizedPhone": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 65000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "shopId", "name", "phone", "normalizedPhone", "address", "notes", "createdAt", "updatedAt"]
+    },
     "Mail": {
       "title": "Mail",
       "description": "One-time welcome email queue document compatible with Firebase Trigger Email from Firestore extension.",
@@ -342,6 +387,10 @@
     "/shops/{shopId}/extraExpenses/{expenseId}": {
       "schema": { "$ref": "#/entities/ExtraExpense" },
       "description": "Custom other business expenses per month."
+    },
+    "/shops/{shopId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Deduplicated customer directory linked with sales and Udhaar entries."
     },
     "/shops/{shopId}/udhaar/{entryId}": {
       "schema": { "$ref": "#/entities/UdhaarEntry" },

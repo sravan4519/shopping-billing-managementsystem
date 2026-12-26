@@ -211,7 +211,7 @@ export class LiveBarcodeEngine {
   async decodeVideoFrame(video: HTMLVideoElement): Promise<LiveDecodeHit | null> {
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    if (!vw || !vh || video.readyState < 2) return null;
+    if (!vw || !vh || video.readyState < 2 || video.paused || video.ended) return null;
 
     this.tickCount += 1;
 
@@ -227,9 +227,9 @@ export class LiveBarcodeEngine {
     }
 
     // Engine 2: ZXing full un-cropped frame + alternating high-contrast center strip for 1D barcodes
-    // Runs whenever native isn't covering every requested format OR every 3rd tick as a resilient backup
+    // Runs every tick when native isn't covering every requested format, or every 2nd tick as a fast backup
     const runZxing =
-      Boolean(this.zxingDecoder) && (!this.nativeSupportsAllWanted || this.tickCount % 3 === 0);
+      Boolean(this.zxingDecoder) && (!this.nativeSupportsAllWanted || this.tickCount % 2 === 0);
     if (!runZxing || !this.zxingDecoder) return null;
 
     // Draw full un-mirrored frame (capped at 960px wide for fast smooth mobile decoding)
@@ -275,9 +275,14 @@ export class LiveBarcodeEngine {
       try {
         this.stripCtx.filter = 'contrast(1.45) grayscale(1)';
         this.stripCtx.drawImage(video, sx, sy, sw, sh, 0, 0, dstW, dstH);
-        this.stripCtx.filter = 'none';
       } catch {
         this.stripCtx.drawImage(video, sx, sy, sw, sh, 0, 0, dstW, dstH);
+      } finally {
+        try {
+          this.stripCtx.filter = 'none';
+        } catch {
+          // Ignore browsers without filter support
+        }
       }
 
       try {
@@ -363,7 +368,11 @@ export class LiveBarcodeEngine {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, cw, ch);
         ctx.drawImage(img, 0, 0, cw, ch);
-        ctx.filter = 'none';
+        try {
+          ctx.filter = 'none';
+        } catch {
+          // Ignore browsers without filter support
+        }
         const res = await decoder.decodeAsync(canvas);
         if (res?.text?.trim()) {
           return {
@@ -374,6 +383,12 @@ export class LiveBarcodeEngine {
         }
       } catch {
         // Give up cleanly
+      } finally {
+        try {
+          ctx.filter = 'none';
+        } catch {
+          // Ignore browsers without filter support
+        }
       }
 
       return null;

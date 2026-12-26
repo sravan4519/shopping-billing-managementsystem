@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Camera,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Upload,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import { formatINR } from '../data/initialData';
 import { getShopTypeDef } from '../data/shopTypes';
@@ -150,6 +152,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
   const shopDef = getShopTypeDef(shop.shopType);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const labelFileInputRef = useRef<HTMLInputElement>(null);
+  const replacePhotoInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const lastQueriedBarcodeRef = useRef<string>('');
   const autoFilledBarcodeRef = useRef<string>('');
@@ -218,6 +221,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
   const [scannedNewBarcode, setScannedNewBarcode] = useState(false);
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
   const [scanMeta, setScanMeta] = useState<ScanDetailsMeta | null>(null);
+  const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [scanningLabel, setScanningLabel] = useState(false);
   const [labelStatus, setLabelStatus] = useState<{
     type: 'success' | 'error';
@@ -469,6 +473,20 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
     await processLabelFile(file);
   };
 
+  const handleReplaceProductPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file);
+      setForm((f) => ({ ...f, imageUrl: compressed }));
+      setFieldErrors((fe) => ({ ...fe, imageUrl: false }));
+      onNotify('Product photo updated.');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to process photo.');
+    }
+  };
+
   const applyPendingLabelOverwrite = () => {
     const patch = labelStatus?.pendingOverwrite;
     if (!patch) return;
@@ -563,10 +581,11 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       return;
     }
 
-    // Step B — Not in Firestore (new item): populate ALL parsed QR fields immediately
+    // Step B — Not in Firestore (new item): populate ALL parsed QR fields immediately.
+    // Note: do NOT put raw cropped barcode-scan photos into form.imageUrl before querying
+    // official product databases (Open Food Facts, Open Beauty Facts, Open Products Facts).
     const defaultMfgDate = todayIsoDate();
     const matchedQrCat = matchShopCategory(qr?.category, categoryNames);
-    const capturedPhoto = opts?.imageDataUrl || '';
     const hasRealQrMfg = Boolean(qr?.mfgDate);
 
     if (hasRealQrMfg) {
@@ -580,8 +599,8 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       ...f,
       barcode: lookupBarcode,
       name: qr?.name ? qr.name : barcodeChanged || opts?.isScan ? '' : f.name,
-      // Prefer QR image or newly captured photo; never wipe a photo when user just took one!
-      imageUrl: qr?.imageUrl || capturedPhoto || (barcodeChanged ? '' : f.imageUrl),
+      // Prefer official QR image if provided; clear stale auto-filled image when switching barcodes
+      imageUrl: qr?.imageUrl || (barcodeChanged ? '' : f.imageUrl),
       sku: qr?.sku || qr?.batchNumber?.toUpperCase() || f.sku,
       unit: qr?.unit || f.unit,
       category: matchedQrCat || f.category,
@@ -609,13 +628,12 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       setFoundName(qr.name);
       setLookupState('found');
       setFieldErrors((fe) => ({ ...fe, name: false }));
-      // If QR already gave everything AND an image (or captured photo), we're done!
-      if (qr.imageUrl || capturedPhoto || !isRetailBarcode(lookupBarcode)) {
+      if (qr.imageUrl || !isRetailBarcode(lookupBarcode)) {
         return;
       }
     }
 
-    // Query Open Food Facts (4s timeout) to auto-fill Product Name, Photo, Brand, Category, Net Weight & Expiry
+    // Query Open Food Facts, Open Beauty Facts & Open Products Facts in parallel
     if (isRetailBarcode(lookupBarcode)) {
       if (!qr?.name) setLookupState('loading');
       const res = await lookupOpenFoodFacts(lookupBarcode);
@@ -623,6 +641,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
       if (lastQueriedBarcodeRef.current !== lookupBarcode) return;
       if (res.status === 'found') {
         autoFilledBarcodeRef.current = lookupBarcode;
+        const dbLabel = res.source || 'Open Facts';
         const matchedOffCat = matchShopCategory(res.category, categoryNames);
         if (!qr?.name) {
           setFoundName(res.name || lookupBarcode);
@@ -630,7 +649,7 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
           setFieldErrors((fe) => ({ ...fe, name: false }));
         }
         setScanMeta((prev) => ({
-          source: qr ? 'QR Code + Open Food Facts' : 'Open Food Facts',
+          source: qr ? `QR Code + ${dbLabel}` : dbLabel,
           brand: prev?.brand || res.brand,
           categoryHint: prev?.categoryHint || res.category,
           netWeight: prev?.netWeight || res.netWeight,
@@ -640,7 +659,8 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
           ...f,
           barcode: lookupBarcode,
           name: qr?.name || f.name || res.name || '',
-          imageUrl: res.imageUrl || qr?.imageUrl || capturedPhoto || f.imageUrl,
+          // Always prefer official product photo returned by the catalog
+          imageUrl: res.imageUrl || qr?.imageUrl || f.imageUrl,
           supplierName: f.supplierName || res.brand || '',
           category: matchedOffCat && !matchedQrCat ? matchedOffCat : f.category,
           unit: qr?.unit || (res.unit && (!f.unit || f.unit === shopDef.defaultUnit) ? res.unit : f.unit),
@@ -648,13 +668,20 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
           mfgDate: f.mfgDate || defaultMfgDate,
         }));
       } else if (!qr?.name) {
+        // Not found online: keep barcode saved cleanly and do not overwrite name/image with junk
         setLookupState(res.status);
+        setScanMessage(
+          res.status === 'not_found'
+            ? `Barcode ${lookupBarcode} saved. Not listed online — tap "Scan Label" or type the product name above.`
+            : null
+        );
         if (opts?.focusNameOnMiss) {
           nameInputRef.current?.focus();
         }
       }
     } else if (!qr?.name) {
       setLookupState('not_found');
+      setScanMessage(`Barcode ${lookupBarcode} saved. Tap "Scan Label" or type the product name above.`);
       if (opts?.focusNameOnMiss) {
         nameInputRef.current?.focus();
       }
@@ -700,12 +727,12 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
   }, [autoOpenAdd, initialAddPrefill]);
 
   React.useEffect(() => {
-    const anyModalOpen = modalOpen || Boolean(qtyEditProduct);
+    const anyModalOpen = modalOpen || Boolean(qtyEditProduct) || imagePreviewOpen;
     document.body.style.overflow = anyModalOpen ? 'hidden' : '';
     return () => {
       document.body.style.overflow = '';
     };
-  }, [modalOpen, qtyEditProduct]);
+  }, [modalOpen, qtyEditProduct, imagePreviewOpen]);
 
   // Auto-fetch after a brief pause when a valid 8–13 digit barcode is typed
   React.useEffect(() => {
@@ -1274,20 +1301,35 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
         )}
       </div>
 
-      {/* Add / Edit Product Modal */}
-      {modalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-black/40 ds-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            noValidate
-            onSubmit={handleSaveProduct}
-            className="ds-modal-panel-3d w-full h-full sm:h-auto sm:max-w-lg sm:max-h-[90dvh] flex flex-col bg-white dark:bg-slate-900 sm:rounded-xl overflow-hidden shadow-xl"
+      {/* Add / Edit Product Modal (rendered in document.body portal to avoid any transform/overflow trap) */}
+      {modalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 overflow-y-auto overscroll-contain ds-touch-scroll flex items-start sm:items-center justify-center p-3 sm:p-6 bg-black/45 ds-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                resetLabelScanState();
+                setModalOpen(false);
+              }
+            }}
           >
-            {/* Pinned Header */}
-            <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center justify-between gap-3">
+            <form
+              noValidate
+              onSubmit={handleSaveProduct}
+              className="ds-modal-panel w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden bg-white dark:bg-slate-900 rounded-2xl shadow-xl"
+            >
+              {/* Hidden file input for replacing product photo from thumbnail lightbox */}
+              <input
+                ref={replacePhotoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleReplaceProductPhoto(e)}
+                className="hidden"
+              />
+              {/* Pinned Header */}
+              <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex items-center justify-between gap-3">
               <h2 className="text-lg font-bold text-[#111827] dark:text-white truncate">
                 {editingProduct ? `${t.edit}: ${editingProduct.name}` : t.addProduct}
               </h2>
@@ -1415,7 +1457,44 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
                 </label>
                 <div className="flex items-center gap-2.5">
                   <div className="relative shrink-0">
-                    <ProductThumb name={form.name || 'P'} src={form.imageUrl} size="lg" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sanitizeImageUrl(form.imageUrl)) {
+                          setImagePreviewOpen(true);
+                        } else {
+                          replacePhotoInputRef.current?.click();
+                        }
+                      }}
+                      title={
+                        sanitizeImageUrl(form.imageUrl)
+                          ? 'Tap to view, replace, or remove photo'
+                          : 'Tap to add product photo'
+                      }
+                      aria-label={
+                        sanitizeImageUrl(form.imageUrl)
+                          ? 'View or edit product photo'
+                          : 'Add product photo'
+                      }
+                      className="group relative block rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E] cursor-pointer"
+                    >
+                      <ProductThumb
+                        name={form.name || 'P'}
+                        src={form.imageUrl}
+                        size="xl"
+                        fit="contain"
+                        className="bg-white border border-slate-300"
+                      />
+                      {sanitizeImageUrl(form.imageUrl) ? (
+                        <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-black/55 text-white flex items-center justify-center opacity-85 group-hover:opacity-100">
+                          <ZoomIn className="w-2.5 h-2.5" />
+                        </span>
+                      ) : (
+                        <span className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-[#0F766E] text-white flex items-center justify-center">
+                          <Camera className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </button>
                     {form.imageUrl && (
                       <button
                         type="button"
@@ -1995,54 +2074,128 @@ export const ShopInventoryView: React.FC<ShopInventoryViewProps> = ({
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Quick Update Qty Modal */}
-      {qtyEditProduct && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 ds-modal-backdrop flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={handleSetQty}
-            className="ds-modal-panel bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-xs w-full p-5 space-y-4 shadow-xl"
+      {/* Tappable Product Image Lightbox (View / Replace / Remove) */}
+      {imagePreviewOpen &&
+        sanitizeImageUrl(form.imageUrl) &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[60] bg-black/70 ds-modal-backdrop flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setImagePreviewOpen(false);
+            }}
           >
-            <div className="flex items-center gap-3">
-              <ProductThumb name={qtyEditProduct.name} src={qtyEditProduct.imageUrl} size="md" />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white min-w-0 truncate">
-                {t.updateQty}: {qtyEditProduct.name}
-              </h3>
+            <div className="ds-modal-panel bg-white rounded-2xl max-w-sm w-full overflow-hidden shadow-2xl flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#111827] truncate">
+                  {form.name || 'Product Photo'}
+                </h3>
+                <button
+                  type="button"
+                  aria-label="Close preview"
+                  onClick={() => setImagePreviewOpen(false)}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="bg-white p-4 flex items-center justify-center min-h-[220px] max-h-[60dvh]">
+                <img
+                  src={sanitizeImageUrl(form.imageUrl)}
+                  alt={form.name || 'Product preview'}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setImagePreviewOpen(false);
+                    setForm((f) => ({ ...f, imageUrl: '' }));
+                    onNotify('Image could not be loaded.');
+                  }}
+                  className="max-w-full max-h-[52dvh] object-contain rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div className="px-4 py-3 border-t border-slate-200 bg-[#F9FAFB] flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImagePreviewOpen(false);
+                    replacePhotoInputRef.current?.click();
+                  }}
+                  className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  Replace Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm((f) => ({ ...f, imageUrl: '' }));
+                    setImagePreviewOpen(false);
+                  }}
+                  className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#DC2626] bg-white border border-[#FCA5A5] hover:bg-red-50 rounded-lg cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Remove
+                </button>
+              </div>
             </div>
-            <input
-              type="number"
-              min="0"
-              step="any"
-              required
-              autoFocus
-              value={qtyEditValue}
-              onChange={(e) => setQtyEditValue(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 text-base font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setQtyEditProduct(null)}
-                className="min-h-[44px] px-4 py-2 text-sm font-semibold bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
-              >
-                {t.cancel}
-              </button>
-              <button
-                type="submit"
-                className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
-              >
-                {t.save}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
+
+      {/* Quick Update Qty Modal */}
+      {qtyEditProduct &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 overflow-y-auto bg-black/45 ds-modal-backdrop flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setQtyEditProduct(null);
+            }}
+          >
+            <form
+              onSubmit={handleSetQty}
+              className="ds-modal-panel bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-xs w-full p-5 space-y-4 shadow-xl"
+            >
+              <div className="flex items-center gap-3">
+                <ProductThumb name={qtyEditProduct.name} src={qtyEditProduct.imageUrl} size="md" fit="contain" />
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white min-w-0 truncate">
+                  {t.updateQty}: {qtyEditProduct.name}
+                </h3>
+              </div>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                required
+                autoFocus
+                value={qtyEditValue}
+                onChange={(e) => setQtyEditValue(e.target.value)}
+                className="w-full min-h-[44px] px-3 py-2 text-base font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQtyEditProduct(null)}
+                  className="min-h-[44px] px-4 py-2 text-sm font-semibold bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#115E59] rounded-lg cursor-pointer"
+                >
+                  {t.save}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

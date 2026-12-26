@@ -5,6 +5,7 @@ export type LookupStatus = 'found' | 'not_found' | 'network_error';
 export interface OpenFoodFactsResult {
   found: boolean;
   status: LookupStatus;
+  source?: string;
   name?: string;
   brand?: string;
   category?: string;
@@ -170,7 +171,7 @@ export interface ParsedQrData {
   imageUrl?: string;
 }
 
-const CACHE_KEY = 'dukansmart_off_cache_v1';
+const CACHE_KEY = 'dukansmart_off_cache_v2';
 const memoryCache = new Map<string, OpenFoodFactsResult>();
 let storageLoaded = false;
 
@@ -187,7 +188,13 @@ function loadCacheFromSession(): void {
           memoryCache.set(key, {
             found: val.found,
             status: val.found ? 'found' : 'not_found',
+            source: val.source,
             name: val.name,
+            brand: val.brand,
+            category: val.category,
+            netWeight: val.netWeight,
+            unit: val.unit,
+            expiryDate: val.expiryDate,
             imageUrl: val.imageUrl,
           });
         }
@@ -711,13 +718,30 @@ export function parseQrPayload(raw: string): ParsedQrData | null {
   return null;
 }
 
+const OPEN_FACTS_DATABASES: ReadonlyArray<{ label: string; baseUrl: string }> = [
+  { label: 'Open Food Facts', baseUrl: 'https://world.openfoodfacts.org' },
+  { label: 'Open Beauty Facts', baseUrl: 'https://world.openbeautyfacts.org' },
+  { label: 'Open Products Facts', baseUrl: 'https://world.openproductsfacts.org' },
+];
+
+function upgradeToHttps(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^http:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^http:\/\//i, 'https://');
+  }
+  return trimmed;
+}
+
 /**
- * Looks up an unknown retail barcode (8–13 digits) on Open Food Facts
- * with a 4-second timeout and sessionStorage/in-memory caching.
- * Distinguishes found, not_found, and network_error clearly.
+ * Looks up a retail barcode (preserving leading zeros for EAN-13 `890...`,
+ * UPC-A `888...`, etc.) across Open Food Facts, Open Beauty Facts (cosmetics/talc),
+ * and Open Products Facts in parallel with a 5-second timeout and session cache.
+ * Automatically retries 12-digit ↔ 13-digit leading-zero variants before giving up.
  */
 export async function lookupOpenFoodFacts(rawBarcode: string): Promise<OpenFoodFactsResult> {
-  const barcode = normalizeCode(rawBarcode);
+  // Strictly trim control characters/whitespace without dropping leading zeros
+  const barcode = normalizeCode(rawBarcode).replace(/\s+/g, '');
   if (!isRetailBarcode(barcode)) {
     return { found: false, status: 'not_found' };
   }
@@ -728,17 +752,15 @@ export async function lookupOpenFoodFacts(rawBarcode: string): Promise<OpenFoodF
     return cached;
   }
 
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 4000);
-
-  const fetchSingleBarcode = async (
+  const fetchFromDatabase = async (
+    db: { label: string; baseUrl: string },
     candidate: string,
-    signal: AbortSignal
+    parentSignal: AbortSignal
   ): Promise<{ ok: boolean; result: OpenFoodFactsResult }> => {
     const res = await fetch(
-      `https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(candidate)}.json`,
+      `${db.baseUrl}/api/v0/product/${encodeURIComponent(candidate)}.json`,
       {
-        signal,
+        signal: parentSignal,
         headers: { Accept: 'application/json' },
       }
     );
@@ -798,15 +820,20 @@ export async function lookupOpenFoodFacts(rawBarcode: string): Promise<OpenFoodF
         '';
       const parsedExpiry = normalizeDateToIso(p.expiration_date, true);
 
+      // Prefer crisp full-front or primary official product image over blurry thumbnails
       const safeImg = sanitizeImageUrl(
-        p.image_front_small_url || p.image_front_url || p.image_front_thumb_url || p.image_url || ''
+        upgradeToHttps(
+          p.image_front_url || p.image_url || p.image_front_small_url || p.image_front_thumb_url || ''
+        )
       );
+
       if (finalName || safeImg) {
         return {
           ok: true,
           result: {
             found: true,
             status: 'found',
+            source: db.label,
             name: finalName.slice(0, 140),
             brand: firstBrand.slice(0, 100) || undefined,
             category: rawCat.slice(0, 80) || undefined,
@@ -822,27 +849,92 @@ export async function lookupOpenFoodFacts(rawBarcode: string): Promise<OpenFoodF
     return { ok: true, result: { found: false, status: 'not_found' } };
   };
 
-  try {
-    let attempt = await fetchSingleBarcode(barcode, controller.signal);
+  const queryAllDatabases = async (
+    candidate: string
+  ): Promise<{ result: OpenFoodFactsResult; anyNetworkError: boolean }> => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const settled = await Promise.allSettled(
+        OPEN_FACTS_DATABASES.map((db) => fetchFromDatabase(db, candidate, controller.signal))
+      );
 
-    // Retry 12-digit UPC-A codes as 13-digit EAN-13 (leading zero) if not found
-    if (attempt.ok && attempt.result.status === 'not_found' && barcode.length === 12) {
-      attempt = await fetchSingleBarcode(`0${barcode}`, controller.signal);
+      const hits: OpenFoodFactsResult[] = [];
+      let anySuccess = false;
+      let anyNetworkError = false;
+
+      for (const entry of settled) {
+        if (entry.status === 'fulfilled') {
+          if (entry.value.ok) {
+            anySuccess = true;
+            if (entry.value.result.status === 'found') {
+              hits.push(entry.value.result);
+            }
+          } else {
+            anyNetworkError = true;
+          }
+        } else {
+          anyNetworkError = true;
+        }
+      }
+
+      if (hits.length > 0) {
+        // Rank hits: prefer both name + official image, then name only, then image only
+        const best =
+          hits.find((h) => Boolean(h.name) && Boolean(h.imageUrl)) ||
+          hits.find((h) => Boolean(h.name)) ||
+          hits[0];
+        // Fill missing imageUrl or name from sibling database hits if helpful
+        if (!best.imageUrl) {
+          const imgDonor = hits.find((h) => Boolean(h.imageUrl));
+          if (imgDonor) best.imageUrl = imgDonor.imageUrl;
+        }
+        if (!best.name) {
+          const nameDonor = hits.find((h) => Boolean(h.name));
+          if (nameDonor) best.name = nameDonor.name;
+        }
+        return { result: best, anyNetworkError: false };
+      }
+
+      if (!anySuccess && anyNetworkError) {
+        return { result: { found: false, status: 'network_error' }, anyNetworkError: true };
+      }
+      return { result: { found: false, status: 'not_found' }, anyNetworkError };
+    } finally {
+      window.clearTimeout(timeoutId);
     }
+  };
 
-    if (!attempt.ok) {
-      return attempt.result;
-    }
-
-    memoryCache.set(barcode, attempt.result);
-    saveCacheToSession();
-    return attempt.result;
-  } catch {
-    // Offline, timeout, or CORS issue — do NOT cache so retrying works cleanly
-    return { found: false, status: 'network_error' };
-  } finally {
-    window.clearTimeout(timeoutId);
+  // Candidate list preserves leading zeros strictly:
+  // 1) exact code as scanned/typed
+  // 2) if 12-digit UPC-A -> try leading-zero 13-digit EAN-13
+  // 3) if 13-digit starting with '0' -> try 12-digit UPC-A without leading zero
+  const candidates: string[] = [barcode];
+  if (barcode.length === 12) {
+    candidates.push(`0${barcode}`);
+  } else if (barcode.length === 13 && barcode.startsWith('0')) {
+    candidates.push(barcode.slice(1));
   }
+
+  let sawNetworkError = false;
+  for (const candidate of candidates) {
+    const { result, anyNetworkError } = await queryAllDatabases(candidate);
+    if (result.status === 'found') {
+      memoryCache.set(barcode, result);
+      saveCacheToSession();
+      return result;
+    }
+    if (anyNetworkError) sawNetworkError = true;
+  }
+
+  if (sawNetworkError) {
+    return { found: false, status: 'network_error' };
+  }
+
+  const notFound: OpenFoodFactsResult = { found: false, status: 'not_found' };
+  memoryCache.set(barcode, notFound);
+  saveCacheToSession();
+  return notFound;
 }
 
 /**

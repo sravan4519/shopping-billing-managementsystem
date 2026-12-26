@@ -30,6 +30,7 @@ import {
   UserProfileDoc,
 } from '../types/shop';
 import { getShopTypeDef } from '../data/shopTypes';
+import { makeCustomerIdFromPhone, normalizePhoneKey } from './customerUtils';
 
 function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -100,12 +101,15 @@ export async function completeShopOnboarding(params: {
   language: AppLanguage;
   theme: ThemeMode;
   shopType: ShopTypeId;
+  customShopType?: string;
   shopName: string;
 }): Promise<void> {
   const { uid, language, theme, shopType } = params;
   const shopDef = getShopTypeDef(shopType);
+  const safeCustomShopType = shopType === 'other' ? clampStr(params.customShopType, 80) : '';
   const safeName = clampStr(params.displayName, 120) || 'Shop Owner';
-  const safeShopName = clampStr(params.shopName, 140) || shopDef.label[language];
+  const safeShopName =
+    clampStr(params.shopName, 140) || safeCustomShopType || shopDef.label[language];
   const safeEmail = clampStr(params.email, 180);
   const safePhone = clampStr(params.phone, 32);
 
@@ -173,6 +177,7 @@ export async function completeShopOnboarding(params: {
         ownerId: uid,
         name: safeShopName,
         shopType,
+        ...(safeCustomShopType ? { customShopType: safeCustomShopType } : {}),
         language,
         address: '',
         phone: safePhone,
@@ -250,6 +255,7 @@ export async function updateShopProfile(
       ShopDoc,
       | 'name'
       | 'shopType'
+      | 'customShopType'
       | 'language'
       | 'address'
       | 'phone'
@@ -265,6 +271,9 @@ export async function updateShopProfile(
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (updates.name !== undefined) payload.name = clampStr(updates.name, 140) || 'My Shop';
     if (updates.shopType !== undefined) payload.shopType = updates.shopType;
+    if (updates.customShopType !== undefined) {
+      payload.customShopType = clampStr(updates.customShopType, 80);
+    }
     if (updates.language !== undefined) payload.language = updates.language;
     if (updates.address !== undefined) payload.address = clampStr(updates.address, 300);
     if (updates.phone !== undefined) payload.phone = clampStr(updates.phone, 32);
@@ -1073,6 +1082,109 @@ export async function deleteExtraExpense(shopId: string, expenseId: string): Pro
   }
 }
 
+export async function upsertCustomerRecord(
+  shopId: string,
+  input: {
+    id?: string;
+    name: string;
+    phone: string;
+    address?: string;
+    notes?: string;
+    photoUrl?: string;
+    /** When true, only fills blank fields on existing records instead of overwriting edits. */
+    preserveExisting?: boolean;
+    /** When true, explicitly clears photoUrl if input.photoUrl is empty string. */
+    clearPhoto?: boolean;
+  }
+): Promise<string> {
+  const cleanName = clampStr(input.name, 120);
+  if (!cleanName) {
+    throw new Error('Customer name is required.');
+  }
+  const cleanPhone = clampStr(input.phone, 32);
+  const normPhone = normalizePhoneKey(cleanPhone);
+  const targetId = input.id
+    ? input.id
+    : normPhone
+    ? makeCustomerIdFromPhone(normPhone)
+    : makeSafeId('cust');
+  const path = `shops/${shopId}/customers/${targetId}`;
+  const ref = doc(db, path);
+  const safePhoto = sanitizeImageUrl(input.photoUrl);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const prev = existingSnap.data() as Record<string, unknown>;
+      const prevName = String(prev.name ?? '');
+      const prevPhone = String(prev.phone ?? '');
+      const prevNorm = String(prev.normalizedPhone ?? '');
+      const prevAddr = String(prev.address ?? '');
+      const prevNotes = String(prev.notes ?? '');
+      const prevPhoto = String(prev.photoUrl ?? '');
+
+      const nextName = input.preserveExisting && prevName ? prevName : cleanName;
+      const nextPhone = input.preserveExisting && prevPhone ? prevPhone : cleanPhone || prevPhone;
+      const nextNorm = normPhone || prevNorm;
+      const nextAddr =
+        input.address !== undefined
+          ? input.preserveExisting && prevAddr
+            ? prevAddr
+            : clampStr(input.address, 240)
+          : prevAddr;
+      const nextNotes =
+        input.notes !== undefined
+          ? input.preserveExisting && prevNotes
+            ? prevNotes
+            : clampStr(input.notes, 300)
+          : prevNotes;
+
+      const payload: Record<string, unknown> = {
+        name: nextName,
+        phone: nextPhone,
+        normalizedPhone: nextNorm,
+        address: nextAddr,
+        notes: nextNotes,
+        updatedAt: serverTimestamp(),
+      };
+      if (input.clearPhoto) {
+        payload.photoUrl = '';
+      } else if (safePhoto && (!input.preserveExisting || !prevPhoto)) {
+        payload.photoUrl = safePhoto;
+      }
+      await updateDoc(ref, payload);
+      return targetId;
+    }
+
+    const now = serverTimestamp();
+    await setDoc(ref, {
+      ownerId: shopId,
+      shopId,
+      name: cleanName,
+      phone: cleanPhone,
+      normalizedPhone: normPhone,
+      address: clampStr(input.address, 240),
+      notes: clampStr(input.notes, 300),
+      ...(safePhoto ? { photoUrl: safePhoto } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return targetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return targetId;
+  }
+}
+
+export async function deleteCustomerRecord(shopId: string, customerId: string): Promise<void> {
+  const path = `shops/${shopId}/customers/${customerId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function addUdhaarEntry(
   shopId: string,
   input: { customerName: string; phone: string; amount: number; note: string; photoUrl?: string }
@@ -1097,6 +1209,18 @@ export async function addUdhaarEntry(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  // Best-effort sync to Customers directory (deduped by phone) without blocking Udhaar save
+  if (input.customerName.trim() || input.phone.trim()) {
+    void upsertCustomerRecord(shopId, {
+      name: input.customerName.trim() || input.phone.trim(),
+      phone: input.phone.trim(),
+      photoUrl: safePhoto,
+      preserveExisting: true,
+    }).catch((err) => {
+      console.warn('Customer sync skipped after Udhaar save:', err instanceof Error ? err.message : err);
+    });
   }
 }
 

@@ -23,6 +23,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   Store,
+  Users,
   Wallet,
   WifiOff,
   X,
@@ -36,9 +37,11 @@ import {
 } from './lib/shopService';
 import { TRANSLATIONS } from './i18n/translations';
 import { COMMERCE_I18N } from './i18n/commerceTranslations';
+import { CUSTOMER_I18N } from './i18n/customerTranslations';
 import {
   AppLanguage,
   CategoryDoc,
+  CustomerDoc,
   ExtraExpenseDoc,
   MainNavSection,
   MonthlyExpenseDoc,
@@ -57,6 +60,7 @@ import { OnboardingAuthFlow } from './components/OnboardingAuthFlow';
 import { ShopDashboardView } from './components/ShopDashboardView';
 import { ShopInventoryView } from './components/ShopInventoryView';
 import { ShopSalesView } from './components/ShopSalesView';
+import { ShopCustomersView } from './components/ShopCustomersView';
 import { ShopUdhaarView } from './components/ShopUdhaarView';
 import { ShopPurchasesView } from './components/ShopPurchasesView';
 import { ShopProfitExpensesView } from './components/ShopProfitExpensesView';
@@ -105,6 +109,7 @@ export default function App() {
   const [monthlyExpenses, setMonthlyExpenses] = useState<MonthlyExpenseDoc[]>([]);
   const [extraExpenses, setExtraExpenses] = useState<ExtraExpenseDoc[]>([]);
   const [udhaarEntries, setUdhaarEntries] = useState<UdhaarDoc[]>([]);
+  const [customers, setCustomers] = useState<CustomerDoc[]>([]);
 
   // Navigation & UI state
   const [activeSection, setActiveSection] = useState<MainNavSection>('dashboard');
@@ -114,6 +119,10 @@ export default function App() {
     barcode?: string;
     name?: string;
     imageUrl?: string;
+  } | null>(null);
+  const [billCustomerPrefill, setBillCustomerPrefill] = useState<{
+    name: string;
+    phone: string;
   } | null>(null);
 
   // Toast / non-repeating alert popup state
@@ -272,6 +281,8 @@ export default function App() {
         setMonthlyExpenses([]);
         setExtraExpenses([]);
         setUdhaarEntries([]);
+        setCustomers([]);
+        setBillCustomerPrefill(null);
         setActiveSection('dashboard');
         setPreAuthScreen('intro');
         setMobileMenuOpen(false);
@@ -332,6 +343,7 @@ export default function App() {
       makeSub<MonthlyExpenseDoc>('monthlyExpenses', 36, setMonthlyExpenses),
       makeSub<ExtraExpenseDoc>('extraExpenses', 200, setExtraExpenses, byCreatedDesc),
       makeSub<UdhaarDoc>('udhaar', 200, setUdhaarEntries, byCreatedDesc),
+      makeSub<CustomerDoc>('customers', 300, setCustomers, (a, b) => a.name.localeCompare(b.name)),
     ];
 
     return () => {
@@ -556,6 +568,7 @@ export default function App() {
     { id: 'dashboard', label: t.navDashboard, icon: LayoutDashboard },
     { id: 'inventory', label: t.navInventory, icon: Package },
     { id: 'sales', label: t.navSales, icon: ShoppingCart },
+    { id: 'customers', label: CUSTOMER_I18N[language].navCustomers, icon: Users },
     {
       id: 'udhaar',
       label: udhaarLabel,
@@ -829,12 +842,32 @@ export default function App() {
               products={products}
               sales={sales}
               notifications={notifications}
+              customers={customers}
+              udhaarEntries={udhaarEntries}
+              prefillCustomer={billCustomerPrefill}
+              onPrefillCustomerConsumed={() => setBillCustomerPrefill(null)}
               onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
               onGoToInventory={() => navigate('inventory')}
               onGoToSettings={() => navigate('settings')}
               onAddMissingProduct={(prefill) => {
                 setAddProductPrefill(prefill);
                 navigate('inventory');
+              }}
+            />
+          )}
+
+          {activeSection === 'customers' && (
+            <ShopCustomersView
+              shopId={user.uid}
+              language={language}
+              shop={shop}
+              customers={customers}
+              sales={sales}
+              udhaarEntries={udhaarEntries}
+              onNotify={(msg, tone) => showToast(msg, tone ?? 'info')}
+              onNewBillForCustomer={(cust) => {
+                setBillCustomerPrefill(cust);
+                navigate('sales');
               }}
             />
           )}

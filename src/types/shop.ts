@@ -7,13 +7,39 @@ export type ThemeMode = 'light' | 'dark';
 export type ShopTypeId =
   | 'grocery'
   | 'supermarket'
-  | 'medical'
-  | 'clothing'
-  | 'electronics'
-  | 'vegetables'
+  | 'beverages'
   | 'bakery'
-  | 'stationery'
+  | 'dairy'
+  | 'salon'
+  | 'beauty_parlour'
+  | 'medical'
+  | 'clinic'
+  | 'clothing'
+  | 'tailoring'
+  | 'electronics'
+  | 'mobile_repair'
   | 'hardware'
+  | 'electrical'
+  | 'paints'
+  | 'stationery'
+  | 'print_shop'
+  | 'footwear'
+  | 'fancy'
+  | 'jewellery'
+  | 'vegetables'
+  | 'meat_fish'
+  | 'tea_stall'
+  | 'restaurant'
+  | 'auto_parts'
+  | 'mechanic'
+  | 'furniture'
+  | 'utensils'
+  | 'agro'
+  | 'pet_shop'
+  | 'flower_shop'
+  | 'gift_toy'
+  | 'laundry'
+  | 'photo_studio'
   | 'general'
   | 'other';
 
@@ -21,6 +47,7 @@ export type MainNavSection =
   | 'dashboard'
   | 'inventory'
   | 'sales'
+  | 'customers'
   | 'udhaar'
   | 'purchases'
   | 'profit'
@@ -46,6 +73,7 @@ export interface ShopDoc {
   ownerId: string;
   name: string;
   shopType: ShopTypeId;
+  customShopType?: string;
   language: AppLanguage;
   address: string;
   phone: string;
@@ -224,6 +252,20 @@ export interface UdhaarDoc {
   photoUrl?: string;
   status: 'pending' | 'paid';
   paidDate: string; // YYYY-MM-DD or ''
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface CustomerDoc {
+  id: string;
+  ownerId: string;
+  shopId: string;
+  name: string;
+  phone: string;
+  normalizedPhone: string;
+  address: string;
+  notes: string;
+  photoUrl?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }

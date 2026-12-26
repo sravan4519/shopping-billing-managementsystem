@@ -26,7 +26,6 @@ import {
   saveSupplierRecord,
   updateShopProfile,
 } from '../lib/shopService';
-import { SHOP_TYPES } from '../data/shopTypes';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   AppLanguage,
@@ -41,6 +40,7 @@ import {
   UdhaarDoc,
 } from '../types/shop';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ShopTypePicker } from './ShopTypePicker';
 
 interface ShopSettingsViewProps {
   shopId: string;
@@ -78,6 +78,7 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   // Profile form state
   const [name, setName] = useState(shop.name);
   const [shopType, setShopType] = useState<ShopTypeId>(shop.shopType);
+  const [customShopType, setCustomShopType] = useState(shop.customShopType || '');
   const [phone, setPhone] = useState(shop.phone || '');
   const [address, setAddress] = useState(shop.address || '');
   const [gstNumber, setGstNumber] = useState(shop.gstNumber || '');
@@ -124,6 +125,7 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
       await updateShopProfile(shopId, {
         name,
         shopType,
+        customShopType: shopType === 'other' ? customShopType.trim() : '',
         phone,
         address,
         gstNumber,
@@ -406,17 +408,16 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               {t.changeShopType}
             </label>
-            <select
+            <ShopTypePicker
+              language={language}
               value={shopType}
-              onChange={(e) => setShopType(e.target.value as ShopTypeId)}
-              className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#0E7490]"
-            >
-              {SHOP_TYPES.map((st) => (
-                <option key={st.id} value={st.id}>
-                  {st.label[language]}
-                </option>
-              ))}
-            </select>
+              customValue={customShopType}
+              variant="compact"
+              onChange={(nextType, nextCustom) => {
+                setShopType(nextType);
+                setCustomShopType(nextCustom);
+              }}
+            />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">

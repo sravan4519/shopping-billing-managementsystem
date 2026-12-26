@@ -113,6 +113,7 @@ export interface ScannerStrings {
   uploadImageBtn: string;
   openInNewTab: string;
   detectedLabel: string;
+  uploadOrTakePhotoInstead: string;
 }
 
 export const SCANNER_I18N: Record<AppLanguage, ScannerStrings> = {
@@ -229,6 +230,7 @@ export const SCANNER_I18N: Record<AppLanguage, ScannerStrings> = {
     uploadImageBtn: 'Upload Image',
     openInNewTab: 'Open in New Tab for Live Camera',
     detectedLabel: 'Detected',
+    uploadOrTakePhotoInstead: 'Upload / Take Photo Instead',
   },
   te: {
     scanButton: 'బార్‌కోడ్ / QR స్కాన్ (వస్తువు గుర్తింపు)',
@@ -343,6 +345,7 @@ export const SCANNER_I18N: Record<AppLanguage, ScannerStrings> = {
     uploadImageBtn: 'చిత్రం అప్‌లోడ్',
     openInNewTab: 'లైవ్ కెమెరా కోసం కొత్త ట్యాబ్‌లో తెరవండి',
     detectedLabel: 'గుర్తించబడింది',
+    uploadOrTakePhotoInstead: 'బదులుగా ఫోటో అప్‌లోడ్ / తీయండి',
   },
   hi: {
     scanButton: 'बारकोड / QR स्कैन (सामान पहचानें)',
@@ -457,5 +460,6 @@ export const SCANNER_I18N: Record<AppLanguage, ScannerStrings> = {
     uploadImageBtn: 'इमेज अपलोड करें',
     openInNewTab: 'लाइव कैमरे के लिए नए टैब में खोलें',
     detectedLabel: 'मिला',
+    uploadOrTakePhotoInstead: 'इसके बजाय फोटो अपलोड / लें',
   },
 };

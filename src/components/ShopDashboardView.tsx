@@ -21,7 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import { formatINR } from '../data/initialData';
-import { getShopTypeDef } from '../data/shopTypes';
+import { getShopTypeDef, getShopTypeDisplayLabel } from '../data/shopTypes';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   AppLanguage,
@@ -58,6 +58,7 @@ export const ShopDashboardView: React.FC<ShopDashboardViewProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
   const shopDef = getShopTypeDef(shop.shopType);
+  const shopTypeLabel = getShopTypeDisplayLabel(shop.shopType, language, shop.customShopType);
 
   const productMap = useMemo(() => {
     const map = new Map<string, ShopProductDoc>();
@@ -144,7 +145,7 @@ export const ShopDashboardView: React.FC<ShopDashboardViewProps> = ({
               {shop.name}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              {shopDef.label[language]}
+              {shopTypeLabel}
             </p>
           </div>
         </div>
@@ -327,7 +328,7 @@ export const ShopDashboardView: React.FC<ShopDashboardViewProps> = ({
 
           <div className="pt-5 border-t border-[#E5E7EB] dark:border-slate-800 max-w-2xl mx-auto">
             <div className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
-              {t.suggestionsTitle} ({shopDef.label[language]})
+              {t.suggestionsTitle} ({shopTypeLabel})
             </div>
             <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm text-slate-600 dark:text-slate-300">
               {shopDef.suggestions[language].map((item, idx) => (

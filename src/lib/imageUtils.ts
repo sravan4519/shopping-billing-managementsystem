@@ -210,3 +210,101 @@ export async function compressPhotoForFaceCheck(file: File): Promise<ScannedLabe
   }
   return { mimeType: 'image/jpeg', base64Data };
 }
+
+export interface CapturedCustomerFrame {
+  avatarDataUrl: string;
+  checkPayload: ScannedLabelImage;
+}
+
+/**
+ * Captures the current live <video> frame onto offscreen canvases and returns:
+ * - avatarDataUrl: compact 200x200px center-cropped JPEG (falls back down to 150px if needed)
+ * - checkPayload: proportional max 512px JPEG for server-side human-face verification
+ */
+export function captureVideoFrameForCustomer(
+  video: HTMLVideoElement,
+  opts?: { mirror?: boolean }
+): CapturedCustomerFrame {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh || video.readyState < 2) {
+    throw new Error('Camera frame is not ready yet. Please try again.');
+  }
+
+  const mirror = Boolean(opts?.mirror);
+
+  // 1) Proportional face-check image (max 512px) so full face/shoulders are preserved
+  const scale = Math.min(1, 512 / vw, 512 / vh);
+  const checkW = Math.max(1, Math.round(vw * scale));
+  const checkH = Math.max(1, Math.round(vh * scale));
+  const checkCanvas = document.createElement('canvas');
+  checkCanvas.width = checkW;
+  checkCanvas.height = checkH;
+  const checkCtx = checkCanvas.getContext('2d');
+  if (!checkCtx) {
+    throw new Error('Unable to process camera image in this browser.');
+  }
+
+  checkCtx.fillStyle = '#FFFFFF';
+  checkCtx.fillRect(0, 0, checkW, checkH);
+  checkCtx.imageSmoothingEnabled = true;
+  checkCtx.imageSmoothingQuality = 'high';
+  if (mirror) {
+    checkCtx.translate(checkW, 0);
+    checkCtx.scale(-1, 1);
+  }
+  checkCtx.drawImage(video, 0, 0, checkW, checkH);
+
+  const checkDataUrl = checkCanvas.toDataURL('image/jpeg', 0.8);
+  const prefix = 'data:image/jpeg;base64,';
+  const base64Data = checkDataUrl.startsWith(prefix) ? checkDataUrl.slice(prefix.length) : '';
+  if (!base64Data) {
+    throw new Error('Failed to capture camera frame.');
+  }
+
+  // 2) Crisp square customer avatar (200x200px JPEG, falling back to 150px if needed)
+  const side = Math.min(vw, vh);
+  const sx = Math.max(0, (vw - side) / 2);
+  const sy = Math.max(0, (vh - side) / 2);
+  const attempts: Array<[number, number]> = [
+    [200, 0.78],
+    [180, 0.72],
+    [150, 0.68],
+  ];
+
+  let avatarDataUrl = '';
+  for (const [size, quality] of attempts) {
+    const target = Math.min(size, Math.max(64, side));
+    const avatarCanvas = document.createElement('canvas');
+    avatarCanvas.width = target;
+    avatarCanvas.height = target;
+    const avatarCtx = avatarCanvas.getContext('2d');
+    if (!avatarCtx) {
+      throw new Error('Unable to process camera image in this browser.');
+    }
+    avatarCtx.fillStyle = '#FFFFFF';
+    avatarCtx.fillRect(0, 0, target, target);
+    avatarCtx.imageSmoothingEnabled = true;
+    avatarCtx.imageSmoothingQuality = 'high';
+    if (mirror) {
+      avatarCtx.translate(target, 0);
+      avatarCtx.scale(-1, 1);
+    }
+    avatarCtx.drawImage(video, sx, sy, side, side, 0, 0, target, target);
+    const candidate = avatarCanvas.toDataURL('image/jpeg', quality);
+    if (candidate.length <= MAX_IMAGE_STR_LEN) {
+      avatarDataUrl = candidate;
+      break;
+    }
+  }
+
+  if (!avatarDataUrl) {
+    throw new Error('Could not compress captured photo. Please try again.');
+  }
+
+  return {
+    avatarDataUrl,
+    checkPayload: { mimeType: 'image/jpeg', base64Data },
+  };
+}
+

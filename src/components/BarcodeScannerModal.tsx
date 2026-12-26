@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Camera,
   CheckCircle2,
@@ -79,7 +80,7 @@ interface BarcodeScannerModalProps {
 
 const DUPLICATE_COOLDOWN_MS = 2000;
 const BULK_CONFIRM_WINDOW_MS = 650;
-const DECODE_INTERVAL_MS = 100;
+const DECODE_INTERVAL_MS = 160;
 
 function hasLiveVideoTrack(stream: MediaStream | null | undefined): stream is MediaStream {
   if (!stream) return false;
@@ -104,6 +105,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const engineRef = useRef<LiveBarcodeEngine | null>(null);
   const decodeTimerRef = useRef<number | null>(null);
+  const singleCloseTimerRef = useRef<number | null>(null);
   const decodeBusyRef = useRef(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const albumInputRef = useRef<HTMLInputElement>(null);
@@ -170,6 +172,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
   const stopLiveStream = useCallback(() => {
     stopDecodeLoop();
+    if (singleCloseTimerRef.current !== null) {
+      window.clearTimeout(singleCloseTimerRef.current);
+      singleCloseTimerRef.current = null;
+    }
     const video = videoRef.current;
     if (video) {
       try {
@@ -360,12 +366,18 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       playScanFeedback();
       setFlashTick((t) => t + 1);
       setLockedCode(isQr ? 'QR Code' : code.slice(0, 24));
-      window.setTimeout(() => {
+      if (singleCloseTimerRef.current !== null) {
+        window.clearTimeout(singleCloseTimerRef.current);
+      }
+      singleCloseTimerRef.current = window.setTimeout(() => {
+        singleCloseTimerRef.current = null;
+        if (!activeRef.current) return;
+        stopLiveStream();
         onScanSingle?.(code, meta ?? { source: skipDebounce ? 'photo' : 'live' });
         onClose();
-      }, 280);
+      }, 360);
     },
-    [mode, handleBulkCode, stopDecodeLoop, onScanSingle, onClose]
+    [mode, handleBulkCode, stopDecodeLoop, stopLiveStream, onScanSingle, onClose]
   );
 
   const scheduleDecodeLoop = useCallback(() => {
@@ -739,9 +751,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     typeof window !== 'undefined' &&
     (cameraErrorType === 'blocked' || isLikelyInIframe());
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center p-0 sm:p-4 bg-black/45 ds-modal-backdrop"
       role="dialog"
@@ -1056,28 +1068,6 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                         {scanPaused ? s.resumeScan : s.pauseScan}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      disabled={decodingPhoto}
-                      onClick={() => photoInputRef.current?.click()}
-                      className="ds-btn min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] text-[#0F766E] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {decodingPhoto ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Camera className="w-3.5 h-3.5" />
-                      )}
-                      {s.snapPhotoBtn}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={decodingPhoto}
-                      onClick={() => albumInputRef.current?.click()}
-                      className="ds-btn min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] text-[#111827] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                    >
-                      <ImageUp className="w-3.5 h-3.5 text-[#0F766E]" />
-                      {s.uploadImageBtn}
-                    </button>
                     {zoomRange && cameraState === 'active' && (
                       <button
                         type="button"
@@ -1092,7 +1082,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleToggleTorch()}
-                        className="ds-btn min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-white border border-[#D1D5DB] hover:bg-[#F9FAFB] text-[#111827] rounded-lg cursor-pointer whitespace-nowrap"
+                        className={`ds-btn min-h-[40px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-lg cursor-pointer whitespace-nowrap ${
+                          torchOn
+                            ? 'bg-[#0F766E] border-[#0F766E] text-white hover:bg-[#115E59]'
+                            : 'bg-white border-[#D1D5DB] hover:bg-[#F9FAFB] text-[#111827]'
+                        }`}
                       >
                         {torchOn ? (
                           <FlashlightOff className="w-3.5 h-3.5" />
@@ -1113,6 +1107,34 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                       </button>
                     )}
                   </div>
+                </div>
+
+                {/* Single secondary fallback underneath live camera view */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={decodingPhoto}
+                    onClick={() => albumInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#4B5563] hover:text-[#0F766E] bg-white/80 hover:bg-white border border-[#D1D5DB] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {decodingPhoto ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0F766E]" />
+                    ) : (
+                      <ImageUp className="w-3.5 h-3.5 text-[#0F766E]" />
+                    )}
+                    <span>{decodingPhoto ? s.decodingPhoto : s.uploadOrTakePhotoInstead}</span>
+                  </button>
+                  {showOpenInNewTab && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F766E] hover:text-[#115E59] underline underline-offset-2 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                      <span>{s.openInNewTab}</span>
+                    </a>
+                  )}
                 </div>
               </>
             )}
@@ -1369,6 +1391,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

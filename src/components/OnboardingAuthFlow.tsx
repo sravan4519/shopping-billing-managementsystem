@@ -15,10 +15,10 @@ import {
 import { ArrowLeft, Check, Globe, MailCheck, Phone, RefreshCw, ShieldCheck, Store } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { completeShopOnboarding } from '../lib/shopService';
-import { SHOP_TYPES } from '../data/shopTypes';
+import { getShopTypeDisplayLabel } from '../data/shopTypes';
 import { TRANSLATIONS } from '../i18n/translations';
 import { AppLanguage, ShopTypeId } from '../types/shop';
-import { ShopIcon } from './ShopIcon';
+import { ShopTypePicker } from './ShopTypePicker';
 
 interface OnboardingAuthFlowProps {
   stage: 'language' | 'auth' | 'verify_email' | 'shop_type';
@@ -161,6 +161,7 @@ export const OnboardingAuthFlow: React.FC<OnboardingAuthFlowProps> = ({
 
   // Shop type state
   const [selectedShopType, setSelectedShopType] = useState<ShopTypeId>('grocery');
+  const [customShopType, setCustomShopType] = useState('');
   const [shopName, setShopName] = useState('');
   const [savingShop, setSavingShop] = useState(false);
   const [shopError, setShopError] = useState<string | null>(null);
@@ -378,7 +379,11 @@ export const OnboardingAuthFlow: React.FC<OnboardingAuthFlowProps> = ({
         language,
         theme: 'light',
         shopType: selectedShopType,
-        shopName: shopName.trim() || SHOP_TYPES.find((s) => s.id === selectedShopType)?.label[language] || 'My Shop',
+        customShopType: selectedShopType === 'other' ? customShopType.trim() : '',
+        shopName:
+          shopName.trim() ||
+          getShopTypeDisplayLabel(selectedShopType, language, customShopType) ||
+          'My Shop',
       });
       await onOnboardingCompleted();
     } catch (err) {
@@ -886,41 +891,16 @@ export const OnboardingAuthFlow: React.FC<OnboardingAuthFlowProps> = ({
               <p className="text-sm text-slate-600 dark:text-slate-400">{t.whatShopTypeSub}</p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-              {SHOP_TYPES.map((shop) => {
-                const selected = selectedShopType === shop.id;
-                return (
-                  <button
-                    key={shop.id}
-                    type="button"
-                    onClick={() => setSelectedShopType(shop.id)}
-                    className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-2 ${
-                      selected
-                        ? 'bg-cyan-50/70 dark:bg-cyan-950/40 border-[#0E7490] ring-2 ring-[#0E7490]/20'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                    }`}
-                  >
-                    <div
-                      className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                        selected
-                          ? 'bg-[#0E7490] text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <ShopIcon type={shop.id} className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
-                        {shop.label[language]}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                        {shop.description[language]}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            <ShopTypePicker
+              language={language}
+              value={selectedShopType}
+              customValue={customShopType}
+              variant="grid"
+              onChange={(nextType, nextCustom) => {
+                setSelectedShopType(nextType);
+                setCustomShopType(nextCustom);
+              }}
+            />
 
             <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
               <div>

@@ -65,13 +65,39 @@ service cloud.firestore {
       return val in [
         'grocery',
         'supermarket',
-        'medical',
-        'clothing',
-        'electronics',
-        'vegetables',
+        'beverages',
         'bakery',
-        'stationery',
+        'dairy',
+        'salon',
+        'beauty_parlour',
+        'medical',
+        'clinic',
+        'clothing',
+        'tailoring',
+        'electronics',
+        'mobile_repair',
         'hardware',
+        'electrical',
+        'paints',
+        'stationery',
+        'print_shop',
+        'footwear',
+        'fancy',
+        'jewellery',
+        'vegetables',
+        'meat_fish',
+        'tea_stall',
+        'restaurant',
+        'auto_parts',
+        'mechanic',
+        'furniture',
+        'utensils',
+        'agro',
+        'pet_shop',
+        'flower_shop',
+        'gift_toy',
+        'laundry',
+        'photo_studio',
         'general',
         'other'
       ];
@@ -165,7 +191,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'shopType', 'language', 'address',
+          'ownerId', 'name', 'shopType', 'customShopType', 'language', 'address',
           'phone', 'gstNumber', 'upiId', 'upiPayeeName',
           'defaultLowStockThreshold', 'currency',
           'createdAt', 'updatedAt'
@@ -174,6 +200,7 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isNonEmptyStr(data.name, 140)
         && isValidShopType(data.shopType)
+        && (!('customShopType' in data) || isBoundedStr(data.customShopType, 80))
         && isValidLanguage(data.language)
         && isBoundedStr(data.address, 300)
         && isBoundedStr(data.phone, 32)
@@ -445,6 +472,27 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomer(data, shopId) {
+      return data.keys().hasAll([
+          'ownerId', 'shopId', 'name', 'phone', 'normalizedPhone',
+          'address', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'shopId', 'name', 'phone', 'normalizedPhone',
+          'address', 'notes', 'photoUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && data.shopId == shopId
+        && isNonEmptyStr(data.name, 120)
+        && isBoundedStr(data.phone, 32)
+        && isBoundedStr(data.normalizedPhone, 20)
+        && isBoundedStr(data.address, 240)
+        && isBoundedStr(data.notes, 300)
+        && (!('photoUrl' in data) || isValidImageUrl(data.photoUrl))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // /users/{userId} and isolated PII subcollection
     // ------------------------------------------------------------------
@@ -505,7 +553,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'shopType', 'language', 'address', 'phone',
+          'name', 'shopType', 'customShopType', 'language', 'address', 'phone',
           'gstNumber', 'upiId', 'upiPayeeName', 'defaultLowStockThreshold', 'updatedAt'
         ]);
       allow delete: if isVerifiedOwner(shopId) && isValidId(shopId);
@@ -679,6 +727,27 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
         allow update: if false;
         allow delete: if isExistingShopOwner(shopId) && isValidId(expenseId);
+      }
+
+      match /customers/{customerId} {
+        allow get: if isValidId(shopId) && isValidId(customerId) && isOwner(shopId);
+        allow list: if isOwner(shopId) && existing().ownerId == request.auth.uid;
+        allow create: if isExistingShopOwner(shopId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isExistingShopOwner(shopId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming(), shopId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().shopId == existing().shopId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'normalizedPhone', 'address', 'notes', 'photoUrl', 'updatedAt'
+          ]);
+        allow delete: if isExistingShopOwner(shopId) && isValidId(customerId);
       }
 
       match /udhaar/{entryId} {
